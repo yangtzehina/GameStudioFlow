@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import path from "node:path";
 
 import { ContextKernel } from "@gamestudioflow/context-kernel";
@@ -8,9 +7,16 @@ import {
   type ContextManifest,
 } from "@gamestudioflow/protocol";
 
-import { M1RunCoordinator } from "../application/m1-run-coordinator.js";
+import {
+  HostAgentWorkspaceBoundary,
+  M1RunCoordinator,
+} from "../application/m1-run-coordinator.js";
 import { ContentAddressedArtifactStore } from "../artifact-store.js";
-import { loadConfig } from "../config.js";
+import { loadM1SliceConfig } from "../config.js";
+import {
+  gitMetadataText,
+  IsolatedGitView,
+} from "../isolated-git-view.js";
 
 interface SliceArguments {
   readonly repositoryPath: string;
@@ -106,51 +112,51 @@ function parseArguments(argv: readonly string[]): SliceArguments {
   };
 }
 
-function git(
-  repositoryPath: string,
-  args: readonly string[],
-  encoding?: BufferEncoding,
-): string | Buffer {
-  return execFileSync("git", ["-C", repositoryPath, ...args], {
-    encoding,
-    maxBuffer: 64 * 1024 * 1024,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-}
-
-function contextManifest(args: SliceArguments): ContextManifest {
-  const commit = String(git(args.repositoryPath, ["rev-parse", "HEAD"], "utf8"))
-    .trim();
-  const archive = git(args.repositoryPath, ["archive", "--format=tar", "HEAD"]);
-  return {
-    proposalId: args.proposalId,
-    title: args.title,
-    inputs: {
-      planning: [{
-        kind: "planning",
-        uri: `inline://${args.proposalId}/instruction`,
-        digest: sha256Digest(args.instruction),
-      }],
-      source: [{
-        kind: "source/git-tree",
-        logicalId: "m1-game-repository",
-        revision: commit,
-        uri: `git://m1-game-repository@${commit}`,
-        digest: sha256Digest(archive),
-      }],
-    },
-    promotionPolicy: {
-      requiredEvidenceKinds: ["tests"],
-      requireApproval: true,
-    },
-    metadata: {
-      slice: "m1-codex",
-    },
-  };
+function contextManifest(
+  args: SliceArguments,
+  workspaceRoot: string,
+  controlRoot: string,
+): ContextManifest {
+  const view = new IsolatedGitView(
+    args.repositoryPath,
+    workspaceRoot,
+    controlRoot,
+  );
+  try {
+    const commit = view.headCommit;
+    const archive = view.bytes(["archive", "--format=tar", "HEAD"]);
+    return {
+      proposalId: args.proposalId,
+      title: args.title,
+      inputs: {
+        planning: [{
+          kind: "planning",
+          uri: `inline://${args.proposalId}/instruction`,
+          digest: sha256Digest(args.instruction),
+        }],
+        source: [{
+          kind: "source/git-tree",
+          logicalId: "m1-game-repository",
+          revision: commit,
+          uri: `git://m1-game-repository@${commit}`,
+          digest: sha256Digest(archive),
+        }],
+      },
+      promotionPolicy: {
+        requiredEvidenceKinds: ["tests"],
+        requireApproval: true,
+      },
+      metadata: {
+        slice: "m1-codex",
+      },
+    };
+  } finally {
+    view.close();
+  }
 }
 
 async function main(): Promise<void> {
-  const config = loadConfig();
+  const config = loadM1SliceConfig();
   const parsedArgs = parseArguments(process.argv.slice(2));
   if (
     parsedArgs.agentProfileId !== undefined &&
@@ -160,8 +166,16 @@ async function main(): Promise<void> {
       "--profile-id must match KANDEV_AGENT_PROFILE_ID so readiness and execution verify the same Codex profile",
     );
   }
+  const workspaceBoundary = new HostAgentWorkspaceBoundary(
+    config.agentWorkspaceRoot,
+    config.bridgeControlRoot,
+  );
+  const repositoryPath = workspaceBoundary.source(
+    parsedArgs.repositoryPath,
+  );
   const args = {
     ...parsedArgs,
+    repositoryPath,
     agentProfileId: config.kandevAgentProfileId,
   };
   const kernel = new ContextKernel(config.databasePath);
@@ -176,12 +190,19 @@ async function main(): Promise<void> {
     kernel,
     client,
     new ContentAddressedArtifactStore(config.artifactDirectory),
+    {
+      workspaceBoundary,
+    },
   );
 
   try {
     const context = kernel.publishContext(
       args.proposalId,
-      contextManifest(args),
+      contextManifest(
+        args,
+        config.agentWorkspaceRoot,
+        config.bridgeControlRoot,
+      ),
     );
     const run = kernel.startRun(args.proposalId, {
       adapterId: "kandev",
@@ -198,9 +219,10 @@ async function main(): Promise<void> {
       instruction: args.instruction,
       repositories: [{
         localPath: args.repositoryPath,
-        baseBranch: String(
-          git(args.repositoryPath, ["branch", "--show-current"], "utf8"),
-        ).trim(),
+        baseBranch: gitMetadataText(
+          args.repositoryPath,
+          ["branch", "--show-current"],
+        ),
       }],
       agentProfileId: args.agentProfileId,
       executorId: args.executorId,

@@ -30,6 +30,8 @@ HTTP mutation endpoint.
 | `KANDEV_TOKEN` | no | Kandev PAT; omit only for a private single-user development instance. |
 | `KANDEV_AGENT_PROFILE_ID` | yes | Exact audited Codex profile used by both `/readyz` and M1 execution; never use auto-approve/full-access. |
 | `KANDEV_REQUEST_TIMEOUT_MS` | no | Positive HTTP/WS request timeout; defaults to `10000`. |
+| `AGENT_WORKSPACE_ROOT` | yes | Existing narrow absolute root containing source/worktrees; it must not contain the host temporary directory. |
+| `BRIDGE_CONTROL_ROOT` | yes | Existing Bridge-only absolute directory for isolated Git metadata; it must be owner-controlled and outside both the Agent root and host temporary directory. |
 | `HOST` | no | Listen address; defaults to `0.0.0.0`. |
 | `PORT` | no | Listen port; defaults to `8787`. |
 
@@ -46,6 +48,9 @@ export ARTIFACT_DIRECTORY=/tmp/workflow-bridge-artifacts
 export MATTERMOST_URL=http://127.0.0.1:8065
 export KANDEV_URL=http://127.0.0.1:38429
 export KANDEV_AGENT_PROFILE_ID=<codex-profile-id>
+export AGENT_WORKSPACE_ROOT=/srv/gamestudioflow-agent
+install -d -m 0700 "$PWD/.local-bridge-control"
+export BRIDGE_CONTROL_ROOT="$PWD/.local-bridge-control"
 npm --workspace @gamestudioflow/workflow-bridge run dev
 ```
 
@@ -64,53 +69,33 @@ from the same Kandev instance:
 
 ```bash
 export WORKTREE_PROFILE_ID="$(
-  curl --fail --silent "$KANDEV_URL/api/v1/executor-profiles" |
+  curl --fail --silent \
+    --header "Authorization: Bearer $KANDEV_TOKEN" \
+    "$KANDEV_URL/api/v1/executor-profiles" |
     jq -er '.profiles[] | select(.executor_type == "worktree") | .id' |
     head -n 1
 )"
 ```
 
-Then run:
-
-```bash
-npm --workspace @gamestudioflow/workflow-bridge run m1:slice -- \
-  --repo /absolute/path/to/disposable-game-repository \
-  --workspace-id <workspace-id> \
-  --workflow-id <workflow-id> \
-  --workflow-step-id <workflow-step-id> \
-  --profile-id "$KANDEV_AGENT_PROFILE_ID" \
-  --executor-id exec-worktree \
-  --executor-profile-id "$WORKTREE_PROFILE_ID"
-```
-
-With Compose, put both the source repository and Kandev worktrees below the
-configured `AGENT_WORKSPACE_ROOT`, then run the compiled CLI in the existing
-Bridge container so it shares the Kernel database, CAS, and exact workspace
-mount:
-
-```bash
-cd deploy
-docker compose exec workflow-bridge \
-  npm -w @gamestudioflow/workflow-bridge run m1:slice:prod -- \
-  --repo /srv/gamestudioflow-agent/game-repository \
-  --workspace-id <workspace-id> \
-  --workflow-id <workflow-id> \
-  --workflow-step-id <workflow-step-id> \
-  --executor-id exec-worktree \
-  --executor-profile-id <worktree-profile-id>
-```
-
-Replace `/srv/gamestudioflow-agent` with the absolute value configured in
-Compose `.env`. The container automatically uses `KANDEV_AGENT_PROFILE_ID`;
-an explicit `--profile-id`, when supplied, must exactly match it so readiness
-and execution cannot silently select different Codex profiles.
+Run the compiled CLI in the existing Bridge container, as shown in the
+[deployment runbook](../../deploy/README.md). That is the supported M1
+topology: the CLI shares the Kernel database and CAS, sees only sparse
+read-only source/tasks mounts, and writes isolated Git metadata to a private
+control volume that the native Agent cannot access. Running `m1:slice`
+directly beside a same-UID native Agent is not a supported security boundary.
+`MATTERMOST_URL` is intentionally not required by the standalone CLI
+configuration loader.
 
 Both executor arguments are mandatory. The coordinator rejects any executor
 other than `exec-worktree`. The executor profile must have empty config, MCP
 policy, scripts, and environment bindings. The source repository is
 canonicalized with `realpath`; symlink aliases cannot disguise it as a
-worktree. The authoritative Repository must be the same local path and have no
-pull, setup, cleanup, dev, copy, or repository-script hooks.
+worktree. Source and prepared worktree must be strict descendants of
+`AGENT_WORKSPACE_ROOT`, exact Git top levels, and clean before Agent start; the
+real index tree and worktree content must both match HEAD, and the prepared HEAD
+must equal the frozen base commit. The authoritative Repository must be the
+same local path and have no pull, setup, cleanup, dev, copy, or
+repository-script hooks.
 
 This M1 slice is deliberately limited to one repository. Its frozen Context
 must contain exactly one `source/git-tree` input whose revision is a full
@@ -175,13 +160,20 @@ opaque upstream IDs; the coordinator never auto-selects one.
 
 Kandev's cumulative Diff must be successful, non-empty, non-truncated, and
 match the frozen base and local HEAD, but it is only a corroborating snapshot.
-The authoritative candidate bytes come from `git diff --binary --full-index
-<base> --` executed by the Bridge against the bound worktree. Local
-`git status` rejects untracked files (which Kandev currently omits) and
-unresolved conflicts. This requires the Bridge/CLI and Kandev executor to share
-the worktree filesystem at the same absolute path. The current Compose file
-maps the operator-selected `AGENT_WORKSPACE_ROOT` to the identical container
-path; candidates outside that root cannot be collected by the container.
+The authoritative candidate bytes come from an isolated host Git view running
+`git diff --no-ext-diff --no-textconv --binary --full-index <base> --` against
+the bound worktree. The view first copies the linked worktree's real index into
+the Bridge-only control volume, rejects unmerged stages, and includes its
+digest in the seal fingerprint. It then rebuilds a content index from HEAD and
+does not load repository-local Git configuration or attributes, so
+Agent-controlled filters, fsmonitor, textconv, and external diff helpers
+cannot execute on the Bridge host. This is intentionally raw-byte semantics:
+M1 rejects staged but uncommitted new files and does not yet support Git
+LFS/filter-based worktrees.
+Gitlink/submodule entries are rejected rather than silently ignored. Local
+`git status` rejects untracked files and unresolved conflicts. The
+Bridge/CLI and Kandev executor must share the worktree filesystem at the same
+absolute path.
 
 Before recording Output, the collector repeatedly sends cancel/force-stop,
 requires a `CANCELLED`, quiescent Session, and observes two identical local Git
@@ -223,9 +215,11 @@ cleanup retry intent is lost if the Bridge crashes.
 The checked-in implementation and contract tests cover this foundation, not a
 production-ready boundary. A real code-changing slice has not succeeded in
 this workspace because the current VM cannot create Codex's nested
-bubblewrap/user-namespace/host-proxy sandbox. Run the slice on a separate Agent
-Host where normal Codex `workspace-write` sandboxing works; do not compensate
-by enabling blanket agent full access or auto-approve.
+bubblewrap/user-namespace/host-proxy sandbox. Run the slice on a Linux host
+where normal Codex `workspace-write` sandboxing works. The default topology may
+still be one machine, with Kandev/Agent native and Mattermost/Bridge
+containerized; do not compensate by enabling blanket full access or
+auto-approve.
 
 ## Verify
 

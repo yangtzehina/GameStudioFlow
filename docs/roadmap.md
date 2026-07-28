@@ -57,6 +57,15 @@
   指纹检查，并保存 seal receipt；
 - Coordinator 端口不暴露 `promote()`，候选不会自动晋级；
 - 人工权限响应只转发已持久化消息中的 opaque ID，不自动选择、不盲重试。
+- `AGENT_WORKSPACE_ROOT` 现在是强制真实路径边界。source 与 prepare 后的 worktree
+  必须是该目录的严格子目录、准确 Git top-level、无 symlink 别名、起始 clean，
+  且 worktree HEAD 必须等于冻结 base commit，验证完成后才能 `start_created`；
+- host Git 候选读取改用 Bridge 私有 control volume 中的隔离 metadata；它先
+  复制真实 worktree index、拒绝 unmerged entries；启动 clean gate 要求其 tree
+  等于 HEAD，候选封存则把 index digest 纳入指纹。随后从 HEAD 重建 content
+  index；raw-byte 读取不执行仓库配置的
+  fsmonitor/filter/textconv/external diff；M1 暂时拒绝 staged-but-uncommitted
+  新文件、gitlink/submodule 与 Git LFS/filter worktree。
 
 实机结果：
 
@@ -71,14 +80,19 @@
   `create_task_plan_kandev` 权限请求；deadline 后远端 Session 与 Kernel 均
   `CANCELLED`，Output 为 0。该探针发现的漏项随后已改为拒绝全部结构化
   `*_kandev` 调用，并在可见冻结 prompt 中明确禁用；
+- 当前执行环境仍是 root 的嵌套容器，`/proc` 与 user namespace 受限，Codex
+  无法建立正常 Linux sandbox；因此本次没有再次启动 Kandev，也没有伪造成功
+  slice；
 - source/worktree 保持干净，尚无成功的真实代码改动或测试运行。
 
 仍需解决：
 
-- 在支持普通 Codex `workspace-write` sandbox 的独立 Linux Agent Host 上完成
-  真实代码修改、测试和候选收集；不得用 full access/auto-approve 代替；
-- Bridge/CLI 与 Kandev executor 必须共享同一路径 worktree；Compose 已提供
-  `AGENT_WORKSPACE_ROOT` 同路径挂载，所有 source/worktree 必须位于其中；
+- 在支持普通 Codex `workspace-write` sandbox 的 Linux Host 上完成真实代码修改、
+  Agent sandbox 内测试和候选收集；不得用 full access/auto-approve 代替；
+- Bridge/CLI 与 Kandev executor 必须共享同路径 worktree。精确 pin 将其固定在
+  `<KANDEV_HOME_DIR>/tasks`；Compose 只稀疏只读挂载 source 与该 tasks subtree，
+  不暴露 Kandev `data/`、master key、Agent 凭据或无关仓库。未来跨主机执行
+  需要独立 worker API、制品传输和 ownership lease；
 - Kandev Task mode 仍注册 29 个内建 MCP 工具。空 profile MCP 不能移除它们；
   其中既有跨 Task 操作、plan/walkthrough/review 和 repository/workspace 写入，
   也有会引入未冻结控制面上下文的读取。Bridge 拒绝所有持久化 `*_kandev`

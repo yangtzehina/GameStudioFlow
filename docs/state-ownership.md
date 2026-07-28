@@ -69,6 +69,12 @@ M2/M3 的身份和 CI Evidence 接入。
 
 ## 一致性规则与当前覆盖
 
+Source/worktree 必须位于同一 canonical `AGENT_WORKSPACE_ROOT`。Bridge 仅把
+source 与 `<KANDEV_HOME_DIR>/tasks` 两个 subtree 稀疏只读挂载到原绝对路径；
+隔离 Git metadata 位于 Agent 不可写的 Bridge 私有 control volume。读取真实
+worktree index 并拒绝 unmerged entries 后，Bridge 从 HEAD 重建 content index
+生成 raw-byte 状态与补丁，不执行仓库控制的 Git helper。
+
 1. 创建 Run 时冻结 `context_digest`、输入和 Evidence policy。
 2. M1 把 Task、唯一 Session、target turn、完整 raw prompt、runtime snapshot、
    worktree 和控制面摘要一起绑定；任一权威回读发生漂移即失败关闭。

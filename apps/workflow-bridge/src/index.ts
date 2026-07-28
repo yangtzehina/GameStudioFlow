@@ -2,7 +2,10 @@ import { ContextKernel } from "@gamestudioflow/context-kernel";
 import { KandevClient } from "@gamestudioflow/kandev-adapter";
 
 import { M1ExecutionSupervisor } from "./application/m1-execution-supervisor.js";
-import { M1RunCoordinator } from "./application/m1-run-coordinator.js";
+import {
+  HostAgentWorkspaceBoundary,
+  M1RunCoordinator,
+} from "./application/m1-run-coordinator.js";
 import { ContentAddressedArtifactStore } from "./artifact-store.js";
 import { loadConfig } from "./config.js";
 import { createKandevReadinessProbe } from "./readiness.js";
@@ -20,7 +23,12 @@ const kandev = new KandevClient({
     ? {}
     : { token: config.kandevToken }),
 });
-const coordinator = new M1RunCoordinator(kernel, kandev, artifacts);
+const coordinator = new M1RunCoordinator(kernel, kandev, artifacts, {
+  workspaceBoundary: new HostAgentWorkspaceBoundary(
+    config.agentWorkspaceRoot,
+    config.bridgeControlRoot,
+  ),
+});
 const supervisor = new M1ExecutionSupervisor(
   kernel,
   coordinator,

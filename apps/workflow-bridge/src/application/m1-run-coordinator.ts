@@ -1,5 +1,9 @@
-import { execFileSync } from "node:child_process";
-import { realpathSync } from "node:fs";
+import {
+  accessSync,
+  constants as fsConstants,
+  realpathSync,
+  statSync,
+} from "node:fs";
 import path from "node:path";
 
 import {
@@ -46,6 +50,11 @@ import {
 } from "@gamestudioflow/kandev-adapter";
 
 import { ContentAddressedArtifactStore } from "../artifact-store.js";
+import {
+  canonicalBridgeControlRoot,
+  gitMetadataText,
+  IsolatedGitView,
+} from "../isolated-git-view.js";
 import { buildPinnedRunPrompt } from "../pinned-prompt.js";
 
 const ADAPTER_ID = "kandev";
@@ -189,6 +198,12 @@ export interface M1RunCoordinatorOptions {
    * may inject a deterministic implementation without weakening runtime checks.
    */
   readonly worktreeInspector?: M1WorktreeInspector;
+  /**
+   * Host filesystem boundary shared by the source repository and every
+   * Kandev worktree. Production must supply the configured Agent Host root;
+   * tests may inject a deterministic boundary for synthetic paths.
+   */
+  readonly workspaceBoundary: M1WorkspaceBoundary;
   /** @internal deterministic clock used by the unknown-start fence tests. */
   readonly unknownStartFenceClock?: M1UnknownStartFenceClock;
 }
@@ -196,6 +211,160 @@ export interface M1RunCoordinatorOptions {
 export interface M1UnknownStartFenceClock {
   now(): number;
   sleep(delayMs: number): Promise<void>;
+}
+
+export interface M1WorkspaceBoundary {
+  readonly root: string;
+  readonly controlRoot: string;
+  source(candidate: string): string;
+  preparedWorktree(candidate: string, expectedBaseCommit: string): string;
+}
+
+/**
+ * Resolves source and prepared worktree paths against one explicit shared
+ * Agent Host root. It rejects the root itself, sibling-prefix tricks,
+ * symlink aliases, missing paths, and repositories whose Git top level is not
+ * the exact path Kandev supplied.
+ */
+export class HostAgentWorkspaceBoundary implements M1WorkspaceBoundary {
+  readonly root: string;
+  readonly controlRoot: string;
+
+  constructor(root: string, controlRoot: string) {
+    if (!path.isAbsolute(root)) {
+      throw new Error("M1 Agent workspace root must be an absolute path");
+    }
+    try {
+      this.root = realpathSync.native(root);
+      if (!statSync(this.root).isDirectory()) {
+        throw new Error("not a directory");
+      }
+      accessSync(
+        this.root,
+        fsConstants.R_OK | fsConstants.X_OK,
+      );
+    } catch {
+      throw new Error(
+        "M1 Agent workspace root must be an existing readable directory",
+      );
+    }
+    this.controlRoot = canonicalBridgeControlRoot(
+      controlRoot,
+      this.root,
+    );
+  }
+
+  source(candidate: string): string {
+    const canonical = this.#canonicalRepository(
+      candidate,
+      "source repository",
+    );
+    const view = new IsolatedGitView(
+      canonical,
+      this.root,
+      this.controlRoot,
+    );
+    try {
+      if (
+        !view.sourceIndexMatchesHead ||
+        view.text([
+          "status",
+          "--porcelain=v1",
+          "--untracked-files=all",
+          "--ignore-submodules=all",
+          "--no-renames",
+        ]) !== ""
+      ) {
+        throw new Error(
+          "M1 source repository must be clean before the Run starts",
+        );
+      }
+    } finally {
+      view.close();
+    }
+    return canonical;
+  }
+
+  preparedWorktree(
+    candidate: string,
+    expectedBaseCommit: string,
+  ): string {
+    const canonical = this.#canonicalRepository(
+      candidate,
+      "prepared worktree",
+    );
+    const view = new IsolatedGitView(
+      canonical,
+      this.root,
+      this.controlRoot,
+    );
+    try {
+      if (view.headCommit !== expectedBaseCommit) {
+        throw new Error(
+          "M1 prepared worktree HEAD does not match the frozen base commit",
+        );
+      }
+      if (
+        !view.sourceIndexMatchesHead ||
+        view.text([
+          "status",
+          "--porcelain=v1",
+          "--untracked-files=all",
+          "--ignore-submodules=all",
+          "--no-renames",
+        ]) !== ""
+      ) {
+        throw new Error(
+          "M1 prepared worktree must be clean before the Agent starts",
+        );
+      }
+    } finally {
+      view.close();
+    }
+    return canonical;
+  }
+
+  #canonicalRepository(candidate: string, label: string): string {
+    if (!path.isAbsolute(candidate)) {
+      throw new Error(`M1 ${label} path must be absolute`);
+    }
+    let canonical: string;
+    try {
+      canonical = realpathSync.native(candidate);
+      if (!statSync(canonical).isDirectory()) {
+        throw new Error("not a directory");
+      }
+      accessSync(
+        canonical,
+        fsConstants.R_OK | fsConstants.X_OK,
+      );
+    } catch {
+      throw new Error(`M1 ${label} must exist and be locally readable`);
+    }
+    if (path.resolve(candidate) !== canonical) {
+      throw new Error(`M1 ${label} must not use a symlink alias`);
+    }
+    const relative = path.relative(this.root, canonical);
+    if (
+      relative === "" ||
+      relative === ".." ||
+      relative.startsWith(`..${path.sep}`) ||
+      path.isAbsolute(relative)
+    ) {
+      throw new Error(
+        `M1 ${label} must be a strict descendant of AGENT_WORKSPACE_ROOT`,
+      );
+    }
+    const topLevel = realpathSync.native(
+      gitMetadataText(canonical, ["rev-parse", "--show-toplevel"]),
+    );
+    if (topLevel !== canonical) {
+      throw new Error(
+        `M1 ${label} must be the exact Git worktree top level`,
+      );
+    }
+    return canonical;
+  }
 }
 
 export class KandevRunDeadlineExceededError extends Error {
@@ -726,6 +895,7 @@ function assertWorktreeExecutor(input: LaunchM1RunInput): void {
 
 function canonicalSourceRepositories(
   repositories: readonly KandevTaskRepositoryInput[],
+  workspaceBoundary: M1WorkspaceBoundary,
 ): readonly KandevTaskRepositoryInput[] {
   const repository = repositories[0];
   if (repository === undefined || !nonEmpty(repository.localPath)) {
@@ -733,14 +903,7 @@ function canonicalSourceRepositories(
       "M1 requires one locally readable source repository path",
     );
   }
-  let sourcePath: string;
-  try {
-    sourcePath = realpathSync.native(repository.localPath);
-  } catch {
-    throw new Error(
-      "M1 source repository path must exist and be locally readable",
-    );
-  }
+  const sourcePath = workspaceBoundary.source(repository.localPath);
   return [{ ...repository, localPath: sourcePath }];
 }
 
@@ -758,6 +921,8 @@ function assertIsolatedWorktrees(
   session: KandevSessionSnapshot,
   repositories: readonly KandevTaskRepositoryInput[],
   expectedRepositoryId: string,
+  expectedBaseCommit: string,
+  workspaceBoundary: M1WorkspaceBoundary,
 ): readonly RunExecutionWorktree[] {
   const worktrees = worktreesFromSession(session);
   if (worktrees.length !== 1) {
@@ -775,6 +940,7 @@ function assertIsolatedWorktrees(
         : [repository.localPath]
     ),
   );
+  const verified: RunExecutionWorktree[] = [];
   for (const [index, worktree] of worktrees.entries()) {
     const worktreePath = worktree.path?.trim();
     const worktreeBranch = worktree.branch?.trim();
@@ -791,7 +957,11 @@ function assertIsolatedWorktrees(
         `Kandev session worktree ${index} must include non-empty path, branch, and repository ID`,
       );
     }
-    if (sourcePaths.has(comparableWorktreePath(worktreePath))) {
+    const canonicalWorktreePath = workspaceBoundary.preparedWorktree(
+      worktreePath,
+      expectedBaseCommit,
+    );
+    if (sourcePaths.has(canonicalWorktreePath)) {
       throw new Error(
         "Kandev returned the source repository as the session workspace; refusing direct local execution",
       );
@@ -801,9 +971,13 @@ function assertIsolatedWorktrees(
         "Kandev worktree repository does not match the requested repository",
       );
     }
+    verified.push({
+      ...worktree,
+      path: canonicalWorktreePath,
+    });
   }
 
-  return worktrees;
+  return verified;
 }
 
 interface AuthoritativeSessionView {
@@ -1339,6 +1513,8 @@ function inspectLaunchWorktrees(
   session: KandevSessionSnapshot,
   repositories: readonly KandevTaskRepositoryInput[],
   expectedRepositoryId: string,
+  expectedBaseCommit: string,
+  workspaceBoundary: M1WorkspaceBoundary,
 ): readonly RunExecutionWorktree[] | undefined {
   if (session.worktrees.length === 0) {
     return undefined;
@@ -1411,6 +1587,8 @@ function inspectLaunchWorktrees(
     session,
     repositories,
     expectedRepositoryId,
+    expectedBaseCommit,
+    workspaceBoundary,
   );
 }
 
@@ -1419,6 +1597,7 @@ function inspectPreparedReadiness(
   sessionId: string,
   expected: ExpectedSessionBinding,
   repositories: readonly KandevTaskRepositoryInput[],
+  workspaceBoundary: M1WorkspaceBoundary,
 ): PreparedLaunchView | undefined {
   const { session } = view;
   if (session.id !== sessionId) {
@@ -1491,6 +1670,8 @@ function inspectPreparedReadiness(
     session,
     repositories,
     expected.repositoryId,
+    expected.baseCommit,
+    workspaceBoundary,
   );
   if (worktrees === undefined) {
     pending = true;
@@ -1534,6 +1715,7 @@ async function waitForPreparedReadiness(
   sessionId: string,
   expected: ExpectedSessionBinding,
   repositories: readonly KandevTaskRepositoryInput[],
+  workspaceBoundary: M1WorkspaceBoundary,
   deadline: number,
 ): Promise<PreparedLaunchView> {
   for (;;) {
@@ -1547,6 +1729,7 @@ async function waitForPreparedReadiness(
       sessionId,
       expected,
       repositories,
+      workspaceBoundary,
     );
     if (
       listed &&
@@ -2249,35 +2432,32 @@ export interface LocalWorktreeSnapshot {
   readonly fingerprint: string;
 }
 
-function gitBytes(
-  worktreePath: string,
-  args: readonly string[],
-): Uint8Array {
-  try {
-    return execFileSync("git", ["-C", worktreePath, ...args], {
-      encoding: null,
-      maxBuffer: 64 * 1024 * 1024,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-  } catch {
-    throw new Error(
-      "M1 could not read the local Kandev worktree with Git",
-    );
-  }
-}
-
 export interface M1WorktreeInspector {
   snapshot(execution: RunExecution): LocalWorktreeSnapshot;
 }
 
 export class HostGitWorktreeInspector implements M1WorktreeInspector {
+  readonly #workspaceRoot: string;
+  readonly #controlRoot: string;
+
+  constructor(workspaceRoot: string, controlRoot: string) {
+    this.#workspaceRoot = workspaceRoot;
+    this.#controlRoot = controlRoot;
+  }
+
   snapshot(execution: RunExecution): LocalWorktreeSnapshot {
-    return localWorktreeSnapshot(execution);
+    return localWorktreeSnapshot(
+      execution,
+      this.#workspaceRoot,
+      this.#controlRoot,
+    );
   }
 }
 
 function localWorktreeSnapshot(
   execution: RunExecution,
+  workspaceRoot: string,
+  controlRoot: string,
 ): LocalWorktreeSnapshot {
   const configuredPath = execution.worktrees[0]?.path;
   if (!nonEmpty(configuredPath)) {
@@ -2291,60 +2471,66 @@ function localWorktreeSnapshot(
       "M1 requires the Kandev worktree to be readable on the Workflow Bridge host",
     );
   }
-  const statusBytes = gitBytes(worktreePath, [
-    "status",
-    "--porcelain=v1",
-    "-z",
-    "--untracked-files=all",
-  ]);
-  const statusRecords = Buffer.from(statusBytes)
-    .toString("utf8")
-    .split("\0")
-    .filter((record) => record.length > 0);
-  for (const record of statusRecords) {
-    const code = record.slice(0, 2);
-    if (code === "??") {
-      throw new Error(
-        "M1 candidate contains an untracked file omitted by Kandev cumulative diff; stage or intent-to-add it first",
-      );
-    }
-    if (["DD", "AU", "UD", "UA", "DU", "AA", "UU"].includes(code)) {
-      throw new Error(
-        "M1 candidate contains an unresolved Git index conflict",
-      );
-    }
-  }
-  const headCommit = Buffer.from(
-    gitBytes(worktreePath, ["rev-parse", "HEAD"]),
-  ).toString("utf8").trim();
-  if (!FULL_GIT_OBJECT_ID.test(headCommit)) {
-    throw new Error("M1 local worktree HEAD is not a full Git object ID");
-  }
-  const baseCommit = requiredExecutionMetadata(
-    execution,
-    "expected_base_commit",
+  const view = new IsolatedGitView(
+    worktreePath,
+    workspaceRoot,
+    controlRoot,
   );
-  const patchBytes = gitBytes(worktreePath, [
-    "diff",
-    "--binary",
-    "--full-index",
-    baseCommit,
-    "--",
-  ]);
-  if (patchBytes.byteLength === 0) {
-    throw new Error("M1 local worktree produced no candidate patch");
+  try {
+    const statusBytes = view.bytes([
+      "status",
+      "--porcelain=v1",
+      "-z",
+      "--untracked-files=all",
+      "--ignore-submodules=all",
+      "--no-renames",
+    ]);
+    const statusRecords = Buffer.from(statusBytes)
+      .toString("utf8")
+      .split("\0")
+      .filter((record) => record.length > 0);
+    for (const record of statusRecords) {
+      const code = record.slice(0, 2);
+      if (code === "??") {
+        throw new Error(
+          "M1 candidate contains an untracked file omitted by the raw-byte host patch; commit it or modify only tracked files",
+        );
+      }
+    }
+    const headCommit = view.headCommit;
+    const baseCommit = requiredExecutionMetadata(
+      execution,
+      "expected_base_commit",
+    );
+    const patchBytes = view.bytes([
+      "diff",
+      "--no-ext-diff",
+      "--no-textconv",
+      "--binary",
+      "--full-index",
+      "--ignore-submodules=all",
+      "--no-renames",
+      baseCommit,
+      "--",
+    ]);
+    if (patchBytes.byteLength === 0) {
+      throw new Error("M1 local worktree produced no candidate patch");
+    }
+    return {
+      path: worktreePath,
+      headCommit,
+      statusBytes,
+      patchBytes,
+      fingerprint: sha256Digest({
+        head_commit: headCommit,
+        source_index_digest: view.sourceIndexDigest,
+        status_digest: sha256Digest(statusBytes),
+        patch_digest: sha256Digest(patchBytes),
+      }),
+    };
+  } finally {
+    view.close();
   }
-  return {
-    path: worktreePath,
-    headCommit,
-    statusBytes,
-    patchBytes,
-    fingerprint: sha256Digest({
-      head_commit: headCommit,
-      status_digest: sha256Digest(statusBytes),
-      patch_digest: sha256Digest(patchBytes),
-    }),
-  };
 }
 
 function candidateFingerprint(
@@ -2626,13 +2812,14 @@ export class M1RunCoordinator {
   readonly #artifacts: ContentAddressedArtifactStore;
   readonly #neutralKandevContextDigest: Sha256Digest;
   readonly #worktreeInspector: M1WorktreeInspector;
+  readonly #workspaceBoundary: M1WorkspaceBoundary;
   readonly #unknownStartFenceClock: M1UnknownStartFenceClock;
 
   constructor(
     kernel: CandidateKernelPort,
     client: KandevCoordinatorClient,
     artifacts: ContentAddressedArtifactStore,
-    options: M1RunCoordinatorOptions = {},
+    options: M1RunCoordinatorOptions,
   ) {
     this.#kernel = kernel;
     this.#client = client;
@@ -2641,7 +2828,12 @@ export class M1RunCoordinator {
       options.neutralKandevContextDigest ??
       AUDITED_NEUTRAL_KANDEV_CONTEXT_DIGEST;
     this.#worktreeInspector =
-      options.worktreeInspector ?? new HostGitWorktreeInspector();
+      options.worktreeInspector ??
+      new HostGitWorktreeInspector(
+        options.workspaceBoundary.root,
+        options.workspaceBoundary.controlRoot,
+      );
+    this.#workspaceBoundary = options.workspaceBoundary;
     this.#unknownStartFenceClock =
       options.unknownStartFenceClock ?? {
         now: Date.now,
@@ -2664,7 +2856,10 @@ export class M1RunCoordinator {
       throw new Error(`Unsupported adapter: ${run.agent.adapterId}`);
     }
     assertWorktreeExecutor(input);
-    const repositories = canonicalSourceRepositories(input.repositories);
+    const repositories = canonicalSourceRepositories(
+      input.repositories,
+      this.#workspaceBoundary,
+    );
     const sourcePath = repositories[0]?.localPath;
     if (sourcePath === undefined) {
       throw new Error("M1 canonical source repository path is missing");
@@ -2831,6 +3026,7 @@ export class M1RunCoordinator {
         prepare.sessionId,
         expected,
         repositories,
+        this.#workspaceBoundary,
         setupDeadline,
       );
       const preparedSession = prepared.view.session;

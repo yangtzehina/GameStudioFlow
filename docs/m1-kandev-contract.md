@@ -166,9 +166,21 @@ M1 CLI 只接受 `executor_id=exec-worktree` 和显式 executor profile ID。首
 Session 回读必须提供非空 worktree path、branch 和 repository ID；worktree path
 不得等于传入的源仓库路径。缺失或不一致时先尽力 cancel/stop，再拒绝绑定。
 候选收集会对该 path 做 `realpath` 并直接运行宿主机 Git；因此 Bridge/CLI 与
-Kandev executor 必须共享同一文件系统和同一绝对路径。Compose 通过
-`AGENT_WORKSPACE_ROOT` 把操作者指定的目录映射到相同容器路径；容器内 M1 只能
-收集位于该 root 下的 source/worktree。
+Kandev executor 必须共享同一文件系统和同一绝对路径。source 和 prepare 后的
+worktree 都必须是 `AGENT_WORKSPACE_ROOT` 的严格子目录、准确 Git top-level、
+无 symlink 别名且起始 clean；worktree HEAD 还必须等于冻结 base commit。这些
+检查在 `start_created` 之前完成。Bridge 使用 host-owned 临时 Git metadata、
+且该 metadata 必须位于与 `AGENT_WORKSPACE_ROOT`、host temporary directory 均
+不重叠的 `BRIDGE_CONTROL_ROOT`；支持的 Compose 拓扑把它放在 Agent 看不到的
+私有 volume。Bridge 安全复制 linked worktree 的真实 index，拒绝 unmerged
+entries；启动前的 clean gate 还要求其 tree 等于 HEAD。候选阶段把 index digest
+纳入封存指纹，再从 HEAD 重建 content index，配合空
+attributes source 和只读 object alternate 执行状态与补丁检查；它不加载
+repository-local Git config/attributes，避免 Agent 控制的 fsmonitor、filter、
+textconv 或 external diff 在 Bridge 权限下执行。该 M1 快照采用 raw-byte
+语义，拒绝 staged-but-uncommitted 新文件，并暂不支持依赖 Git LFS/clean
+filter 的 worktree；HEAD 或真实 index 中出现 gitlink/submodule 也直接拒绝，
+不得用 `--ignore-submodules` 隐藏候选字节。
 
 外部事件通过 SQLite inbox 幂等接收。同一个事件键和相同 payload 是重放；同键
 不同 payload 是协议冲突。较旧的 `source_updated_at` 可以留作审计，但不得让
@@ -195,10 +207,12 @@ execution 状态倒退。
 8. Kandev Diff 的 `ready:false`、`success:false`、错误、空内容、未知字段/
    status、非法 OID、`truncated_files_count > 0`、任一 `diff_skip_reason`
    都失败关闭；其 base/HEAD 必须分别匹配冻结 base 和本地 HEAD；
-9. Bridge 以 `git status --porcelain=v1 -z --untracked-files=all` 检查共享
-   worktree，拒绝冲突和未跟踪文件，再以
-   `git diff --binary --full-index <base> --` 生成权威 patch。需要新增文件时必须
-   先 stage 或 `git add -N`，使其进入 Diff；
+9. Bridge 先在隔离 Git view 中复制并检查真实 worktree index，以
+   `git ls-files --unmerged` 拒绝冲突；再用从 HEAD 重建的 content index 执行
+   `git status --porcelain=v1 -z --untracked-files=all`，拒绝未跟踪文件，并以
+   `git diff --no-ext-diff --no-textconv --binary --full-index <base> --`
+   生成权威 raw-byte patch。M1 的新增文件必须先 commit；仅 stage 或
+   `git add -N` 仍按 untracked 拒绝；
 10. 记录前反复 cancel/force-stop，直到权威 Session 为 `CANCELLED`、无活动
     subagent/foreground，且连续两次本地 Git 指纹相同；
 11. host Git patch、Kandev Diff 快照和 Candidate manifest 写入本地内容寻址存储
@@ -332,6 +346,6 @@ pin 完成一次两阶段绑定，并在内建 plan 权限请求上按 deadline 
 source/worktree 均保持干净。
 
 因此自动化契约和 fail-closed 路径已验证，但“真实 Agent 修改仓库并生成候选”的
-M1 完成标准尚未满足。应在支持 Codex 普通 `workspace-write` sandbox 的独立
-Linux Agent Host 上重跑，不应以 blanket full access 绕过隔离。完整记录见
+M1 完成标准尚未满足。应在支持 Codex 普通 `workspace-write` sandbox 的
+Linux Host 上重跑，不应以 blanket full access 绕过隔离。完整记录见
 [M1 Runtime Probe](evidence/m1-runtime-probe.md)。

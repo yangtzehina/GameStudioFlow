@@ -1,15 +1,24 @@
+import { realpathSync, statSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
-export interface WorkflowBridgeConfig {
-  readonly host: string;
-  readonly port: number;
+import { canonicalBridgeControlRoot } from "./isolated-git-view.js";
+
+export interface M1SliceConfig {
   readonly databasePath: string;
   readonly artifactDirectory: string;
-  readonly mattermostUrl: URL;
   readonly kandevUrl: URL;
   readonly kandevToken?: string;
   readonly kandevAgentProfileId: string;
   readonly kandevRequestTimeoutMs: number;
+  readonly agentWorkspaceRoot: string;
+  readonly bridgeControlRoot: string;
+}
+
+export interface WorkflowBridgeConfig extends M1SliceConfig {
+  readonly host: string;
+  readonly port: number;
+  readonly mattermostUrl: URL;
 }
 
 export type Environment = Readonly<Record<string, string | undefined>>;
@@ -77,20 +86,52 @@ function parseHttpUrl(environment: Environment, name: string): URL {
   return url;
 }
 
-export function loadConfig(
+function parseAgentWorkspaceRoot(environment: Environment): string {
+  const configured = requireValue(environment, "AGENT_WORKSPACE_ROOT");
+  if (!path.isAbsolute(configured)) {
+    throw new Error("AGENT_WORKSPACE_ROOT must be an absolute path");
+  }
+
+  let canonical: string;
+  try {
+    canonical = realpathSync.native(configured);
+    if (!statSync(canonical).isDirectory()) {
+      throw new Error("not a directory");
+    }
+  } catch {
+    throw new Error(
+      "AGENT_WORKSPACE_ROOT must reference an existing directory",
+    );
+  }
+  const temporaryDirectory = realpathSync.native(os.tmpdir());
+  const temporaryRelative = path.relative(canonical, temporaryDirectory);
+  if (
+    temporaryRelative === "" ||
+    (
+      temporaryRelative !== ".." &&
+      !temporaryRelative.startsWith(`..${path.sep}`) &&
+      !path.isAbsolute(temporaryRelative)
+    )
+  ) {
+    throw new Error(
+      "AGENT_WORKSPACE_ROOT must not contain the host temporary directory",
+    );
+  }
+  return canonical;
+}
+
+export function loadM1SliceConfig(
   environment: Environment = process.env,
-): WorkflowBridgeConfig {
+): M1SliceConfig {
   const databasePath = requireValue(environment, "DATABASE_PATH");
   const kandevToken = environment.KANDEV_TOKEN?.trim();
+  const agentWorkspaceRoot = parseAgentWorkspaceRoot(environment);
 
   return {
-    host: environment.HOST?.trim() || DEFAULT_HOST,
-    port: parsePort(environment.PORT),
     databasePath,
     artifactDirectory:
       environment.ARTIFACT_DIRECTORY?.trim() ||
       path.join(path.dirname(databasePath), "artifacts"),
-    mattermostUrl: parseHttpUrl(environment, "MATTERMOST_URL"),
     kandevUrl: parseHttpUrl(environment, "KANDEV_URL"),
     ...(kandevToken ? { kandevToken } : {}),
     kandevAgentProfileId: requireValue(
@@ -102,5 +143,21 @@ export function loadConfig(
       "KANDEV_REQUEST_TIMEOUT_MS",
       DEFAULT_KANDEV_REQUEST_TIMEOUT_MS,
     ),
+    agentWorkspaceRoot,
+    bridgeControlRoot: canonicalBridgeControlRoot(
+      requireValue(environment, "BRIDGE_CONTROL_ROOT"),
+      agentWorkspaceRoot,
+    ),
+  };
+}
+
+export function loadConfig(
+  environment: Environment = process.env,
+): WorkflowBridgeConfig {
+  return {
+    ...loadM1SliceConfig(environment),
+    host: environment.HOST?.trim() || DEFAULT_HOST,
+    port: parsePort(environment.PORT),
+    mattermostUrl: parseHttpUrl(environment, "MATTERMOST_URL"),
   };
 }
