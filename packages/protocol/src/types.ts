@@ -98,6 +98,7 @@ export interface OutputEnvelope {
   readonly artifacts: readonly ContentRef[];
   readonly producedAt: string;
   readonly agentSessionId?: string;
+  readonly agentTurnId?: string;
   readonly summary?: string;
   readonly metadata?: Readonly<Record<string, JsonValue>>;
 }

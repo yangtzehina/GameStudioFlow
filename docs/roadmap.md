@@ -16,34 +16,95 @@
 
 当前证据：
 
-- 6 个 Draft 2020-12 JSON Schema；
-- 11 项协议、摘要和 Schema 正反例测试；
-- 17 项 SQLite Kernel 测试；
+- Draft 2020-12 JSON Schema 与协议摘要测试；
+- SQLite Kernel 的事务、重启和并发测试；
 - 覆盖 stale context、缺失 Evidence、审批重绑定、幂等、single-winner CAS、
   result drift、数据库重开和 promoted Run 不可变；
 - 生产 Kernel 没有消融实验中的安全绕过参数。
 
-M0 的实现边界：
+当前仍保留的边界：
 
-- Run 表当前只持久化 `running` 和 `promoted`；`CANDIDATE_READY`、`REVIEW`、
-  `HOLD`、`REJECTED`、`FAILED`、`CANCELLED` 是后续端到端状态机目标；
-- Kernel 会对调用方提供的 Output/Evidence 字节重算 digest 并校验绑定，但尚未
-  认证 Evidence 是否真的来自受信 CI；
-- Approval 当前绑定调用方提供的 provider-qualified Actor，尚未验证其是否来自
-  Mattermost 认证会话；
-- 幂等 receipt 当前只覆盖成功的 Promotion 命令；尚未实现通用外部事件 inbox；
+- 权威 Run 只持久化 `running` 和 `promoted`；M1 的 Agent 生命周期是独立
+  execution projection，不与 Promotion decision 混为一谈；
+- Kernel 会重算 Output/Evidence 字节 digest 并校验绑定，但尚未认证 Evidence
+  是否真的来自受信 CI；
+- Approval 绑定 provider-qualified Actor，但尚未验证其是否来自 Mattermost
+  认证会话；
 - Promotion 事务会写入唯一 outbox 记录，但尚无 dispatcher、重试或投递确认。
 
 ## M1：Kandev + 单 Agent
 
-状态：**下一步**。
+状态：**安全基础已实现并有自动化覆盖，但尚未达到 M1 完成标准，也不能按生产
+就绪使用**。
 
-- 实现 Kandev Adapter 和能力协商。
-- 首先接入一个真实 Agent（建议 Codex 或 Claude Code）。
-- 绑定 Task、session、worktree、Run 和 Context digest。
-- 验证流式事件、取消、超时、重复事件和候选收集。
+已实现：
 
-完成标准：真实 Agent 修改示例游戏仓库并产生可追溯候选，Kandev `done` 不会绕过 Gate。
+- 独立 `@gamestudioflow/kandev-adapter`，以精确审计 commit
+  `5b2cd5954566fddf3ae1136f9a8ec2d12bc81324` 为契约锚点；
+- `codex → codex-acp` 能力协商以及严格的 HTTP/WS 枚举、字段、Git OID、Diff
+  结构校验；
+- Task、唯一 Session、目标 turn、原始隐藏 prompt、runtime snapshot、
+  `exec-worktree`、Run 和冻结 Context digest 的持久绑定；
+- Agent/profile/MCP、executor、Workflow、Repository 与 Task 控制面摘要及持续
+  回读；
+- 外部事件 inbox 幂等、旧快照不回滚、持久绝对 deadline，以及服务启动时对已
+  绑定 execution 的重新订阅、持续轮询/候选收集和超时取消；
+- 每秒 REST 权威对账，WebSocket 只作提示；缺字段、消息分页不完整、未决权限/
+  澄清、活动子 Agent、额外 turn/message、空或截断 Diff 均失败关闭；
+- Bridge 直接检查共享 worktree 的 Git status，以冻结 base 生成 binary patch，
+  拒绝未跟踪文件和冲突；Kandev cumulative Diff 仅作为佐证；
+- 记录 Output 前执行 cancel/force-stop、远端 `CANCELLED`/静默回读和连续 Git
+  指纹检查，并保存 seal receipt；
+- Coordinator 端口不暴露 `promote()`，候选不会自动晋级；
+- 人工权限响应只转发已持久化消息中的 opaque ID，不自动选择、不盲重试。
+
+实机结果：
+
+- 精确 pin 的 Kandev 已成功构建，Codex ACP capability probe 成功；
+- 三次真实尝试均创建了 Task/Session；当前切片还验证了真实独立 worktree、base
+  commit、原始 prompt 与 runtime/turn 绑定；
+- 一次停在权限请求，证明未决权限不会被误判为 Candidate；
+- 一次在人工仅转发已检查的 `allow_once` 后，所有命令仍在 Codex 建立
+  bubblewrap/user-namespace/host-proxy sandbox 前失败；Kernel 失败关闭且没有
+  Output；
+- 提交前默认 prompt 探针又以 `c7cc…` hidden-prompt pin 完成两阶段启动并停在
+  `create_task_plan_kandev` 权限请求；deadline 后远端 Session 与 Kernel 均
+  `CANCELLED`，Output 为 0。该探针发现的漏项随后已改为拒绝全部结构化
+  `*_kandev` 调用，并在可见冻结 prompt 中明确禁用；
+- source/worktree 保持干净，尚无成功的真实代码改动或测试运行。
+
+仍需解决：
+
+- 在支持普通 Codex `workspace-write` sandbox 的独立 Linux Agent Host 上完成
+  真实代码修改、测试和候选收集；不得用 full access/auto-approve 代替；
+- Bridge/CLI 与 Kandev executor 必须共享同一路径 worktree；Compose 已提供
+  `AGENT_WORKSPACE_ROOT` 同路径挂载，所有 source/worktree 必须位于其中；
+- Kandev Task mode 仍注册 29 个内建 MCP 工具。空 profile MCP 不能移除它们；
+  其中既有跨 Task 操作、plan/walkthrough/review 和 repository/workspace 写入，
+  也有会引入未冻结控制面上下文的读取。Bridge 拒绝所有持久化 `*_kandev`
+  调用记录，覆盖 pinned backend 实际的 `tool_execute` title/content shape，
+  无法证明 repository-local 的空 shell record 也失败关闭；但事后检测不能撤销
+  已发生的副作用，需要 upstream restricted M1 mode，或者暂时接受同一 PAT 下
+  的可信单用户控制面；
+- `session.stop` 只确认异步停止已受理，尚无不可逆的进程退出证明；持 seal receipt
+  后必须禁止同一操作者 resume/spawn/mutate，并在 Promotion 前调用 freshness
+  校验；
+- 精确 Kandev 源码 pin 仍通过无版本 `npx` 启动
+  `@agentclientprotocol/codex-acp`；当前 Run 没有 attestation 它的实际包版本或
+  制品 digest。生产 Agent Host 必须锁包，upstream 还需暴露可冻结回读的版本/
+  digest；
+- unknown `start_created` 已有 95 秒停止 fence；Task 创建结果未知、延迟
+  `prepare` 和“已决定清理但尚未发出 stop”时崩溃仍缺少持久 cleanup intent；
+- Supervisor 只在 Bridge 启动时接管已存在 execution；没有 ownership lease 时
+  不会周期性接管另一进程新建的 Run。异常退出的 Compose CLI 需要重启 Bridge
+  触发恢复；单个订阅恢复失败会隔离到该 Run、重新连接并重试 cleanup，不阻塞
+  后续 Run，在线 handoff/lease 仍待实现。
+
+详见 [M1 Runtime Probe](evidence/m1-runtime-probe.md) 和
+[M1 Kandev 契约](m1-kandev-contract.md)。
+
+完成标准：真实 Agent 修改示例游戏仓库并产生可追溯候选；可证明执行能力已被
+限制且候选封存后不可再变；Kandev `done` 不会绕过 Gate。
 
 ## M2：Mattermost 协作闭环
 

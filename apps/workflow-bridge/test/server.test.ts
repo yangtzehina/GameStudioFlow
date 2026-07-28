@@ -6,8 +6,11 @@ import type { WorkflowBridgeConfig } from "../src/config.ts";
 import { createWorkflowBridgeServer } from "../src/server.ts";
 
 const config: WorkflowBridgeConfig = {
+  artifactDirectory: "/tmp/workflow-bridge-artifacts",
   databasePath: "/tmp/workflow-bridge.sqlite",
   host: "127.0.0.1",
+  kandevAgentProfileId: "profile-codex-safe",
+  kandevRequestTimeoutMs: 10_000,
   kandevUrl: new URL("http://kandev.internal:8080"),
   mattermostUrl: new URL("https://chat.example.com"),
   port: 8787,
@@ -74,4 +77,43 @@ test("unknown routes and mutating methods are rejected", async () => {
   assert.equal(missingResponse.status, 404);
   assert.equal(postResponse.status, 405);
   assert.equal(postResponse.headers.get("allow"), "GET");
+});
+
+test("readiness fails closed when the Kandev agent is not runnable", async () => {
+  const probeServer = createWorkflowBridgeServer(config, {
+    contextKernel: () => true,
+    kandev: async () => ({
+      ok: false,
+      agentStatus: "auth_required",
+    }),
+  });
+  await new Promise<void>((resolve, reject) => {
+    probeServer.once("error", reject);
+    probeServer.listen(0, "127.0.0.1", resolve);
+  });
+
+  try {
+    const address = probeServer.address() as AddressInfo;
+    const response = await fetch(
+      `http://127.0.0.1:${address.port}/readyz`,
+    );
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), {
+      checks: {
+        configuration: "ok",
+        contextKernel: "ok",
+        kandev: "error",
+        kandevAgentStatus: "auth_required",
+      },
+      service: "workflow-bridge",
+      status: "not_ready",
+    });
+  } finally {
+    await new Promise<void>((resolve, reject) => {
+      probeServer.close((error) => {
+        if (error) reject(error);
+        else resolve();
+      });
+    });
+  }
 });

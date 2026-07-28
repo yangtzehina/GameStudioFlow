@@ -8,7 +8,8 @@ It defines:
 
 - immutable context snapshots and content references;
 - frozen run inputs and evidence requirements;
-- outputs and evidence bound to the exact context used by a run;
+- outputs and evidence bound to the exact context used by a run, with optional
+  agent session and target-turn provenance;
 - approval records bound to an output and evidence set;
 - promotion decisions carrying the observed context and CAS generation.
 

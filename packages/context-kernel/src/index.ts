@@ -11,6 +11,7 @@ import {
   type AgentRef,
   type Approval,
   type ApprovalActor,
+  type BaseContextRef,
   type ContentRef,
   type ContextManifest,
   type ContextSnapshot,
@@ -35,8 +36,26 @@ export interface RecordOutputInput {
   outputId?: string;
   producedAt?: string;
   agentSessionId?: string;
+  agentTurnId?: string;
   summary?: string;
   metadata?: Readonly<Record<string, JsonValue>>;
+  /**
+   * Local collection deadline. This is combined with a bound execution's
+   * persisted deadline, and the earlier timestamp wins.
+   */
+  notAfter?: string;
+}
+
+export class OutputDeadlineExceededError extends Error {
+  readonly runId: string;
+  readonly deadline: string;
+
+  constructor(runId: string, deadline: string) {
+    super(`Output recording deadline has expired for run ${runId}.`);
+    this.name = "OutputDeadlineExceededError";
+    this.runId = runId;
+    this.deadline = deadline;
+  }
 }
 
 export interface RecordEvidenceInput {
@@ -59,6 +78,98 @@ export interface ApprovalReceipt {
 export interface RecordedEvidence {
   record: EvidenceRecord;
   evidenceSetDigest: Sha256Digest;
+}
+
+export type RunExecutionState =
+  | "CREATED"
+  | "STARTING"
+  | "RUNNING"
+  | "CANDIDATE_READY"
+  | "FAILED"
+  | "CANCELLED";
+
+export type TerminalRunExecutionState = Extract<
+  RunExecutionState,
+  "FAILED" | "CANCELLED"
+>;
+
+export interface RunExecutionWorktree {
+  readonly worktreeId?: string;
+  readonly repositoryId?: string;
+  readonly path?: string;
+  readonly branch?: string;
+}
+
+export interface BindExecutionInput {
+  readonly adapterId: string;
+  readonly externalTaskId: string;
+  readonly externalSessionId: string;
+  readonly externalTurnId?: string;
+  readonly externalPromptDigest?: Sha256Digest;
+  readonly externalRuntimeDigest?: Sha256Digest;
+  readonly context: BaseContextRef;
+  readonly externalExecutionId?: string;
+  readonly worktrees?: readonly RunExecutionWorktree[];
+  readonly deadlineAt?: string;
+  readonly metadata?: Readonly<Record<string, JsonValue>>;
+}
+
+export interface ObserveExecutionInput {
+  readonly adapterId: string;
+  readonly eventKey: string;
+  readonly eventType: string;
+  readonly externalTaskId: string;
+  readonly externalSessionId: string;
+  readonly state: RunExecutionState;
+  /**
+   * Authoritative timestamp from the external session snapshot. The inbox can
+   * accept observations out of order, but an older timestamp cannot roll the
+   * execution projection backwards.
+   */
+  readonly sourceUpdatedAt: string;
+  readonly payload: JsonValue;
+  readonly externalExecutionId?: string;
+  readonly worktrees?: readonly RunExecutionWorktree[];
+}
+
+export interface TerminalizeExecutionInput {
+  readonly state: TerminalRunExecutionState;
+  readonly reason: string;
+}
+
+export interface PinExecutionTurnInput {
+  readonly adapterId: string;
+  readonly externalTaskId: string;
+  readonly externalSessionId: string;
+  readonly externalTurnId: string;
+  readonly externalPromptDigest: Sha256Digest;
+  readonly externalRuntimeDigest: Sha256Digest;
+}
+
+export interface RunExecution {
+  readonly runId: string;
+  readonly adapterId: string;
+  readonly externalTaskId: string;
+  readonly externalSessionId: string;
+  readonly externalTurnId?: string;
+  readonly externalPromptDigest?: Sha256Digest;
+  readonly externalRuntimeDigest?: Sha256Digest;
+  readonly externalExecutionId?: string;
+  readonly state: RunExecutionState;
+  readonly context: BaseContextRef;
+  readonly worktrees: readonly RunExecutionWorktree[];
+  readonly deadlineAt?: string;
+  readonly sourceUpdatedAt?: string;
+  readonly terminalReason?: string;
+  readonly metadata?: Readonly<Record<string, JsonValue>>;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface ObserveExecutionReceipt {
+  readonly duplicate: boolean;
+  readonly ignoredAsStale: boolean;
+  readonly execution: RunExecution;
 }
 
 export type PromotionDecision = ProtocolPromotionDecision;
@@ -135,6 +246,130 @@ function assertDigest(value: unknown, name: string): asserts value is Sha256Dige
   if (typeof value !== "string" || !isSha256Digest(value)) {
     throw new Error(`${name} must be a lowercase SHA-256 digest.`);
   }
+}
+
+function assertRunExecutionState(
+  value: unknown,
+  name: string,
+): asserts value is RunExecutionState {
+  if (
+    typeof value !== "string" ||
+    ![
+      "CREATED",
+      "STARTING",
+      "RUNNING",
+      "CANDIDATE_READY",
+      "FAILED",
+      "CANCELLED",
+    ].includes(value)
+  ) {
+    throw new Error(`${name} is unsupported.`);
+  }
+}
+
+function timestampNanoseconds(value: unknown, name: string): bigint {
+  assertNonEmpty(value, name);
+  const match =
+    /^((\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2}))(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$/.exec(
+      value,
+    );
+  if (!match) {
+    throw new Error(`${name} must be an RFC 3339 timestamp.`);
+  }
+  const second = match[1] ?? "";
+  const year = Number(match[2]);
+  const month = Number(match[3]);
+  const day = Number(match[4]);
+  const hour = Number(match[5]);
+  const minute = Number(match[6]);
+  const secondOfMinute = Number(match[7]);
+  const zone = match[9] ?? "";
+  const leapYear = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const daysInMonth = [
+    31,
+    leapYear ? 29 : 28,
+    31,
+    30,
+    31,
+    30,
+    31,
+    31,
+    30,
+    31,
+    30,
+    31,
+  ][month - 1];
+  const offsetHour = zone === "Z" ? 0 : Number(zone.slice(1, 3));
+  const offsetMinute = zone === "Z" ? 0 : Number(zone.slice(4, 6));
+  if (
+    daysInMonth === undefined ||
+    day < 1 ||
+    day > daysInMonth ||
+    hour > 23 ||
+    minute > 59 ||
+    secondOfMinute > 59 ||
+    offsetHour > 23 ||
+    offsetMinute > 59
+  ) {
+    throw new Error(`${name} must be an RFC 3339 timestamp.`);
+  }
+  const epochMilliseconds = Date.parse(`${second}${zone}`);
+  if (!Number.isFinite(epochMilliseconds)) {
+    throw new Error(`${name} must be an RFC 3339 timestamp.`);
+  }
+  const fraction = (match[8] ?? "").padEnd(9, "0");
+  return (
+    BigInt(epochMilliseconds) * 1_000_000n +
+    BigInt(fraction === "" ? "0" : fraction)
+  );
+}
+
+function normalizeOptionalTimestamp(
+  value: string | undefined,
+  name: string,
+): string | undefined {
+  if (value === undefined) return undefined;
+  timestampNanoseconds(value, name);
+  return value;
+}
+
+function normalizeWorktrees(
+  values: readonly RunExecutionWorktree[] | undefined,
+  name: string,
+): readonly RunExecutionWorktree[] {
+  if (values === undefined) return [];
+  if (!Array.isArray(values)) {
+    throw new Error(`${name} must be an array.`);
+  }
+
+  const normalized = values.map((value, index) => {
+    if (value === null || typeof value !== "object") {
+      throw new Error(`${name}[${index}] must be an object.`);
+    }
+    const result: RunExecutionWorktree = {
+      ...(value.worktreeId === undefined
+        ? {}
+        : { worktreeId: value.worktreeId }),
+      ...(value.repositoryId === undefined
+        ? {}
+        : { repositoryId: value.repositoryId }),
+      ...(value.path === undefined ? {} : { path: value.path }),
+      ...(value.branch === undefined ? {} : { branch: value.branch }),
+    };
+    for (const [key, item] of Object.entries(result)) {
+      assertNonEmpty(item, `${name}[${index}].${key}`);
+    }
+    if (Object.keys(result).length === 0) {
+      throw new Error(`${name}[${index}] must contain a worktree reference.`);
+    }
+    return result;
+  });
+
+  const keys = normalized.map((value) => canonicalJson(value));
+  if (new Set(keys).size !== keys.length) {
+    throw new Error(`${name} must not contain duplicates.`);
+  }
+  return normalized;
 }
 
 function normalizeContentRef(value: ContentRef, name: string): ContentRef {
@@ -226,6 +461,62 @@ function normalizeAgentRef(agent: AgentRef | string): AgentRef {
     ...(value.profile === undefined ? {} : { profile: value.profile }),
     ...(value.model === undefined ? {} : { model: value.model }),
   };
+}
+
+function outputMatchesInput(
+  output: OutputEnvelope,
+  runId: string,
+  input: RecordOutputInput,
+  artifact: ContentRef,
+  metadata: Readonly<Record<string, JsonValue>> | undefined,
+): boolean {
+  const existingArtifact = output.artifacts[0];
+  return (
+    output.runId === runId &&
+    output.basedOn.revision === input.basedOn.revision &&
+    output.basedOn.digest === input.basedOn.digest &&
+    output.resultDigest === artifact.digest &&
+    output.artifacts.length === 1 &&
+    existingArtifact !== undefined &&
+    canonicalJson(existingArtifact) === canonicalJson(artifact) &&
+    (input.outputId === undefined || output.outputId === input.outputId) &&
+    (input.producedAt === undefined || output.producedAt === input.producedAt) &&
+    output.agentSessionId === input.agentSessionId &&
+    output.agentTurnId === input.agentTurnId &&
+    output.summary === input.summary &&
+    canonicalJson(output.metadata ?? {}) === canonicalJson(metadata ?? {})
+  );
+}
+
+function canTransitionExecution(
+  current: RunExecutionState,
+  next: RunExecutionState,
+): boolean {
+  if (current === next) return true;
+  switch (current) {
+    case "CREATED":
+      return [
+        "STARTING",
+        "RUNNING",
+        "CANDIDATE_READY",
+        "FAILED",
+        "CANCELLED",
+      ].includes(next);
+    case "STARTING":
+      return [
+        "RUNNING",
+        "CANDIDATE_READY",
+        "FAILED",
+        "CANCELLED",
+      ].includes(next);
+    case "RUNNING":
+      return ["CANDIDATE_READY", "FAILED", "CANCELLED"].includes(next);
+    case "CANDIDATE_READY":
+      return ["FAILED", "CANCELLED"].includes(next);
+    case "FAILED":
+    case "CANCELLED":
+      return false;
+  }
 }
 
 function validateManifest(proposalId: string, manifest: ContextManifest): void {
@@ -381,6 +672,83 @@ export class ContextKernel {
     };
   }
 
+  contextForRun(runId: string): ContextSnapshot {
+    assertNonEmpty(runId, "runId");
+    const row = this.#db
+      .prepare(`
+        SELECT
+          r.proposal_id, r.base_revision, r.base_digest, c.manifest_json
+        FROM runs r
+        JOIN contexts c
+          ON c.proposal_id = r.proposal_id
+          AND c.revision = r.base_revision
+        WHERE r.run_id = ?
+      `)
+      .get(runId) as SqlRow | undefined;
+    if (!row) {
+      throw new Error(`Unknown run: ${runId}`);
+    }
+
+    const manifest = JSON.parse(text(row, "manifest_json")) as ContextManifest;
+    const proposalId = text(row, "proposal_id");
+    validateManifest(proposalId, manifest);
+    const digest = digestText(row, "base_digest");
+    if (sha256Digest(manifest) !== digest) {
+      throw new Error("Stored run context digest does not match its manifest.");
+    }
+    return {
+      ref: {
+        proposalId,
+        revision: number(row, "base_revision"),
+        digest,
+      },
+      manifest,
+    };
+  }
+
+  run(runId: string): RunEnvelope {
+    assertNonEmpty(runId, "runId");
+    const row = this.#db
+      .prepare(`
+        SELECT
+          run_id, proposal_id, base_revision, base_digest,
+          base_result_generation, agent_json, required_evidence_json,
+          require_approval, task_kind, created_at
+        FROM runs
+        WHERE run_id = ?
+      `)
+      .get(runId) as SqlRow | undefined;
+    if (row === undefined) {
+      throw new Error(`Unknown run: ${runId}`);
+    }
+    const requiredEvidenceKinds = JSON.parse(
+      text(row, "required_evidence_json"),
+    ) as unknown;
+    if (
+      !Array.isArray(requiredEvidenceKinds) ||
+      requiredEvidenceKinds.some(
+        (kind) => typeof kind !== "string" || kind.trim() === "",
+      )
+    ) {
+      throw new Error("Stored Run evidence policy is invalid.");
+    }
+    return {
+      protocolVersion: PROTOCOL_VERSION,
+      runId: text(row, "run_id"),
+      proposalId: text(row, "proposal_id"),
+      baseContext: {
+        revision: number(row, "base_revision"),
+        digest: digestText(row, "base_digest"),
+      },
+      baseResultGeneration: number(row, "base_result_generation"),
+      requiredEvidenceKinds,
+      requireApproval: number(row, "require_approval") === 1,
+      agent: normalizeAgentRef(JSON.parse(text(row, "agent_json")) as AgentRef),
+      taskKind: text(row, "task_kind"),
+      createdAt: text(row, "created_at"),
+    };
+  }
+
   startRun(
     proposalId: string,
     agent: AgentRef | string,
@@ -401,8 +769,8 @@ export class ContextKernel {
         INSERT INTO runs (
           run_id, proposal_id, base_revision, base_digest,
           base_result_generation, agent_json, required_evidence_json,
-          require_approval, evidence_set_digest, state, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?)
+          require_approval, evidence_set_digest, state, task_kind, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)
       `)
       .run(
         runId,
@@ -414,6 +782,7 @@ export class ContextKernel {
         canonicalJson(requiredEvidenceKinds),
         requireApproval ? 1 : 0,
         sha256Digest([]),
+        taskKind,
         createdAt,
       );
 
@@ -434,7 +803,654 @@ export class ContextKernel {
     };
   }
 
+  bindExecution(runId: string, input: BindExecutionInput): RunExecution {
+    assertNonEmpty(runId, "runId");
+    assertNonEmpty(input.adapterId, "execution.adapterId");
+    assertNonEmpty(input.externalTaskId, "execution.externalTaskId");
+    assertNonEmpty(input.externalSessionId, "execution.externalSessionId");
+    if (input.externalTurnId !== undefined) {
+      assertNonEmpty(input.externalTurnId, "execution.externalTurnId");
+    }
+    if (input.externalPromptDigest !== undefined) {
+      assertDigest(
+        input.externalPromptDigest,
+        "execution.externalPromptDigest",
+      );
+    }
+    if (input.externalRuntimeDigest !== undefined) {
+      assertDigest(
+        input.externalRuntimeDigest,
+        "execution.externalRuntimeDigest",
+      );
+    }
+    if (
+      new Set([
+        input.externalTurnId === undefined,
+        input.externalPromptDigest === undefined,
+        input.externalRuntimeDigest === undefined,
+      ]).size !== 1
+    ) {
+      throw new Error(
+        "execution.externalTurnId, execution.externalPromptDigest, and execution.externalRuntimeDigest must be bound together.",
+      );
+    }
+    assertPositiveSafeInteger(
+      input.context.revision,
+      "execution.context.revision",
+    );
+    assertDigest(input.context.digest, "execution.context.digest");
+    if (input.externalExecutionId !== undefined) {
+      assertNonEmpty(
+        input.externalExecutionId,
+        "execution.externalExecutionId",
+      );
+    }
+    const worktrees = normalizeWorktrees(
+      input.worktrees,
+      "execution.worktrees",
+    );
+    const deadlineAt = normalizeOptionalTimestamp(
+      input.deadlineAt,
+      "execution.deadlineAt",
+    );
+    const metadata = normalizeMetadata(input.metadata, "execution.metadata");
+    const createdAt = now();
+
+    this.#db.exec("BEGIN IMMEDIATE");
+    try {
+      const run = this.#db
+        .prepare(`
+          SELECT base_revision, base_digest
+          FROM runs
+          WHERE run_id = ?
+        `)
+        .get(runId) as SqlRow | undefined;
+      if (!run) {
+        throw new Error(`Unknown run: ${runId}`);
+      }
+      if (
+        number(run, "base_revision") !== input.context.revision ||
+        text(run, "base_digest") !== input.context.digest
+      ) {
+        throw new Error("Execution context does not match the frozen run.");
+      }
+
+      const existing = this.#executionRow(runId);
+      if (existing) {
+        const execution = this.#executionFromRow(existing);
+        const initialProjectionMatches =
+          (
+            input.externalExecutionId === undefined ||
+            execution.externalExecutionId === input.externalExecutionId
+          ) &&
+          (
+            input.worktrees === undefined ||
+            canonicalJson(execution.worktrees) === canonicalJson(worktrees)
+          );
+        const externalTurnMatches =
+          input.externalTurnId === undefined ||
+          execution.externalTurnId === input.externalTurnId;
+        const externalPromptMatches =
+          input.externalPromptDigest === undefined ||
+          execution.externalPromptDigest === input.externalPromptDigest;
+        const externalRuntimeMatches =
+          input.externalRuntimeDigest === undefined ||
+          execution.externalRuntimeDigest === input.externalRuntimeDigest;
+        const sameBinding =
+          execution.adapterId === input.adapterId &&
+          execution.externalTaskId === input.externalTaskId &&
+          execution.externalSessionId === input.externalSessionId &&
+          externalTurnMatches &&
+          externalPromptMatches &&
+          externalRuntimeMatches &&
+          execution.context.revision === input.context.revision &&
+          execution.context.digest === input.context.digest &&
+          execution.deadlineAt === deadlineAt &&
+          canonicalJson(execution.metadata ?? {}) ===
+            canonicalJson(metadata ?? {}) &&
+          initialProjectionMatches;
+        if (!sameBinding) {
+          throw new Error("Run is already bound to a different execution.");
+        }
+        this.#db.exec("COMMIT");
+        return execution;
+      }
+
+      this.#assertMutableRun(runId);
+      const owner = this.#db
+        .prepare(`
+          SELECT run_id
+          FROM run_executions
+          WHERE adapter_id = ? AND external_session_id = ?
+        `)
+        .get(input.adapterId, input.externalSessionId) as SqlRow | undefined;
+      if (owner) {
+        throw new Error(
+          `External session is already bound to run: ${text(owner, "run_id")}`,
+        );
+      }
+
+      this.#db
+        .prepare(`
+          INSERT INTO run_executions (
+            run_id, adapter_id, external_task_id, external_session_id,
+            external_turn_id, external_prompt_digest,
+            external_runtime_digest,
+            external_execution_id, state, context_revision, context_digest,
+            worktrees_json, deadline_at, source_updated_at, metadata_json,
+            created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'CREATED', ?, ?, ?, ?, NULL, ?, ?, ?)
+        `)
+        .run(
+          runId,
+          input.adapterId,
+          input.externalTaskId,
+          input.externalSessionId,
+          input.externalTurnId ?? null,
+          input.externalPromptDigest ?? null,
+          input.externalRuntimeDigest ?? null,
+          input.externalExecutionId ?? null,
+          input.context.revision,
+          input.context.digest,
+          canonicalJson(worktrees),
+          deadlineAt ?? null,
+          metadata === undefined ? null : canonicalJson(metadata),
+          createdAt,
+          createdAt,
+        );
+
+      const execution = this.#executionFromRow(
+        this.#executionRow(runId) ??
+          (() => {
+            throw new Error("Execution binding was not persisted.");
+          })(),
+      );
+      this.#db.exec("COMMIT");
+      return execution;
+    } catch (error) {
+      this.#db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  observeExecution(
+    runId: string,
+    input: ObserveExecutionInput,
+  ): ObserveExecutionReceipt {
+    assertNonEmpty(runId, "runId");
+    assertNonEmpty(input.adapterId, "event.adapterId");
+    assertNonEmpty(input.eventKey, "event.eventKey");
+    assertNonEmpty(input.eventType, "event.eventType");
+    assertNonEmpty(input.externalTaskId, "event.externalTaskId");
+    assertNonEmpty(input.externalSessionId, "event.externalSessionId");
+    assertRunExecutionState(input.state, "event.state");
+    timestampNanoseconds(input.sourceUpdatedAt, "event.sourceUpdatedAt");
+    canonicalJson(input.payload);
+    if (input.externalExecutionId !== undefined) {
+      assertNonEmpty(
+        input.externalExecutionId,
+        "event.externalExecutionId",
+      );
+    }
+    const worktrees =
+      input.worktrees === undefined
+        ? undefined
+        : normalizeWorktrees(input.worktrees, "event.worktrees");
+    const normalizedEvent = {
+      adapterId: input.adapterId,
+      eventKey: input.eventKey,
+      eventType: input.eventType,
+      externalTaskId: input.externalTaskId,
+      externalSessionId: input.externalSessionId,
+      state: input.state,
+      sourceUpdatedAt: input.sourceUpdatedAt,
+      payload: input.payload,
+      ...(input.externalExecutionId === undefined
+        ? {}
+        : { externalExecutionId: input.externalExecutionId }),
+      ...(worktrees === undefined ? {} : { worktrees }),
+    };
+    const payloadJson = canonicalJson(normalizedEvent);
+    const payloadDigest = sha256Digest(payloadJson);
+    const observedAt = now();
+
+    this.#db.exec("BEGIN IMMEDIATE");
+    try {
+      const replay = this.#db
+        .prepare(`
+          SELECT run_id, event_type, payload_digest, ignored_as_stale
+          FROM external_event_inbox
+          WHERE adapter_id = ? AND event_key = ?
+        `)
+        .get(input.adapterId, input.eventKey) as SqlRow | undefined;
+      if (replay) {
+        if (
+          text(replay, "run_id") !== runId ||
+          text(replay, "event_type") !== input.eventType ||
+          text(replay, "payload_digest") !== payloadDigest
+        ) {
+          throw new Error(
+            "External event key was reused with different content.",
+          );
+        }
+        const execution = this.#executionFromRow(
+          this.#executionRow(runId) ??
+            (() => {
+              throw new Error(`Unknown execution for run: ${runId}`);
+            })(),
+        );
+        this.#db.exec("COMMIT");
+        return {
+          duplicate: true,
+          ignoredAsStale: number(replay, "ignored_as_stale") === 1,
+          execution,
+        };
+      }
+
+      this.#assertMutableRun(runId);
+      const row = this.#executionRow(runId);
+      if (!row) {
+        throw new Error(`Unknown execution for run: ${runId}`);
+      }
+      const current = this.#executionFromRow(row);
+      if (
+        current.adapterId !== input.adapterId ||
+        current.externalTaskId !== input.externalTaskId ||
+        current.externalSessionId !== input.externalSessionId
+      ) {
+        throw new Error("External event does not match the run execution.");
+      }
+      if (
+        input.externalExecutionId !== undefined &&
+        (
+          current.externalExecutionId !== undefined ||
+          current.externalTurnId !== undefined
+        ) &&
+        input.externalExecutionId !== current.externalExecutionId
+      ) {
+        throw new Error(
+          "External execution identity cannot drift after it is established or the turn is pinned.",
+        );
+      }
+      if (
+        worktrees !== undefined &&
+        (
+          current.worktrees.length > 0 ||
+          current.externalTurnId !== undefined
+        ) &&
+        canonicalJson(worktrees) !== canonicalJson(current.worktrees)
+      ) {
+        throw new Error(
+          "Execution worktree identity cannot drift after it is established or the turn is pinned.",
+        );
+      }
+      if (
+        input.state === "CANDIDATE_READY" &&
+        (
+          current.externalTurnId === undefined ||
+          current.externalPromptDigest === undefined ||
+          current.externalRuntimeDigest === undefined
+        )
+      ) {
+        throw new Error(
+          "CANDIDATE_READY requires a pinned external turn, prompt digest, and runtime digest.",
+        );
+      }
+
+      // Some authoritative snapshots enrich persisted session data with live
+      // activity fields that can change without advancing the session's own
+      // updated_at value. Equal timestamps are therefore allowed through the
+      // state-transition guard; only a strictly older snapshot is stale.
+      const ignoredAsStale =
+        current.sourceUpdatedAt !== undefined &&
+        timestampNanoseconds(
+          input.sourceUpdatedAt,
+          "event.sourceUpdatedAt",
+        ) <
+          timestampNanoseconds(
+            current.sourceUpdatedAt,
+            "execution.sourceUpdatedAt",
+          );
+      if (
+        !ignoredAsStale &&
+        !canTransitionExecution(current.state, input.state)
+      ) {
+        throw new Error(
+          `Invalid execution state transition: ${current.state} -> ${input.state}`,
+        );
+      }
+
+      if (!ignoredAsStale) {
+        this.#db
+          .prepare(`
+            UPDATE run_executions SET
+              external_execution_id = ?,
+              state = ?,
+              worktrees_json = ?,
+              source_updated_at = ?,
+              updated_at = ?
+            WHERE run_id = ?
+          `)
+          .run(
+            input.externalExecutionId ?? current.externalExecutionId ?? null,
+            input.state,
+            canonicalJson(worktrees ?? current.worktrees),
+            input.sourceUpdatedAt,
+            observedAt,
+            runId,
+          );
+      }
+
+      this.#db
+        .prepare(`
+          INSERT INTO external_event_inbox (
+            adapter_id, event_key, run_id, event_type, payload_digest,
+            payload_json, source_updated_at, ignored_as_stale,
+            observed_at, processed_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `)
+        .run(
+          input.adapterId,
+          input.eventKey,
+          runId,
+          input.eventType,
+          payloadDigest,
+          payloadJson,
+          input.sourceUpdatedAt,
+          ignoredAsStale ? 1 : 0,
+          observedAt,
+          observedAt,
+        );
+
+      const execution = this.#executionFromRow(
+        this.#executionRow(runId) ??
+          (() => {
+            throw new Error(`Unknown execution for run: ${runId}`);
+          })(),
+      );
+      this.#db.exec("COMMIT");
+      return {
+        duplicate: false,
+        ignoredAsStale,
+        execution,
+      };
+    } catch (error) {
+      this.#db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  execution(runId: string): RunExecution {
+    assertNonEmpty(runId, "runId");
+    const row = this.#executionRow(runId);
+    if (!row) {
+      throw new Error(`Unknown execution for run: ${runId}`);
+    }
+    return this.#executionFromRow(row);
+  }
+
+  /**
+   * Returns the immutable output envelope for a run when one has already been
+   * recorded. Coordinators use this to recover idempotent post-seal retries
+   * without treating their own externally-cancelled Session as drift.
+   */
+  outputForRun(runId: string): OutputEnvelope | undefined {
+    assertNonEmpty(runId, "runId");
+    const row = this.#db
+      .prepare("SELECT envelope_json FROM outputs WHERE run_id = ?")
+      .get(runId) as SqlRow | undefined;
+    if (row === undefined) return undefined;
+    return JSON.parse(text(row, "envelope_json")) as OutputEnvelope;
+  }
+
+  /**
+   * Atomically pins the immutable external turn, raw prompt digest, and
+   * effective runtime snapshot digest discovered after the stable execution
+   * binding has been stored. This intentionally is not a general metadata
+   * patch operation.
+   */
+  pinExecutionTurn(
+    runId: string,
+    input: PinExecutionTurnInput,
+  ): RunExecution {
+    assertNonEmpty(runId, "runId");
+    assertNonEmpty(input.adapterId, "execution.adapterId");
+    assertNonEmpty(input.externalTaskId, "execution.externalTaskId");
+    assertNonEmpty(input.externalSessionId, "execution.externalSessionId");
+    assertNonEmpty(input.externalTurnId, "execution.externalTurnId");
+    assertDigest(
+      input.externalPromptDigest,
+      "execution.externalPromptDigest",
+    );
+    assertDigest(
+      input.externalRuntimeDigest,
+      "execution.externalRuntimeDigest",
+    );
+
+    this.#db.exec("BEGIN IMMEDIATE");
+    try {
+      this.#assertMutableRun(runId);
+      const row = this.#executionRow(runId);
+      if (!row) {
+        throw new Error(`Unknown execution for run: ${runId}`);
+      }
+      const current = this.#executionFromRow(row);
+      if (
+        current.adapterId !== input.adapterId ||
+        current.externalTaskId !== input.externalTaskId ||
+        current.externalSessionId !== input.externalSessionId
+      ) {
+        throw new Error(
+          "External turn does not match the run execution binding.",
+        );
+      }
+
+      if (
+        current.externalTurnId !== undefined &&
+        current.externalPromptDigest !== undefined &&
+        current.externalRuntimeDigest !== undefined
+      ) {
+        if (
+          current.externalTurnId !== input.externalTurnId ||
+          current.externalPromptDigest !== input.externalPromptDigest ||
+          current.externalRuntimeDigest !== input.externalRuntimeDigest
+        ) {
+          throw new Error(
+            "Run execution is already pinned to a different external turn, prompt digest, or runtime digest.",
+          );
+        }
+        this.#db.exec("COMMIT");
+        return current;
+      }
+      if (
+        current.externalTurnId !== undefined &&
+        current.externalTurnId !== input.externalTurnId
+      ) {
+        throw new Error(
+          "Run execution is already pinned to a different external turn.",
+        );
+      }
+      if (
+        current.externalPromptDigest !== undefined &&
+        current.externalPromptDigest !== input.externalPromptDigest
+      ) {
+        throw new Error(
+          "Run execution is already pinned to a different external prompt digest.",
+        );
+      }
+      if (
+        current.externalRuntimeDigest !== undefined &&
+        current.externalRuntimeDigest !== input.externalRuntimeDigest
+      ) {
+        throw new Error(
+          "Run execution is already pinned to a different external runtime digest.",
+        );
+      }
+      if (current.state === "FAILED" || current.state === "CANCELLED") {
+        throw new Error("A terminal execution cannot pin an external turn.");
+      }
+
+      const pinnedAt = now();
+      const result = this.#db
+        .prepare(`
+          UPDATE run_executions SET
+            external_turn_id = ?,
+            external_prompt_digest = ?,
+            external_runtime_digest = ?,
+            updated_at = ?
+          WHERE run_id = ?
+            AND (external_turn_id IS NULL OR external_turn_id = ?)
+            AND (
+              external_prompt_digest IS NULL
+              OR external_prompt_digest = ?
+            )
+            AND (
+              external_runtime_digest IS NULL
+              OR external_runtime_digest = ?
+            )
+        `)
+        .run(
+          input.externalTurnId,
+          input.externalPromptDigest,
+          input.externalRuntimeDigest,
+          pinnedAt,
+          runId,
+          input.externalTurnId,
+          input.externalPromptDigest,
+          input.externalRuntimeDigest,
+        );
+      if (result.changes !== 1) {
+        throw new Error("Execution turn was not pinned.");
+      }
+
+      const execution = this.#executionFromRow(
+        this.#executionRow(runId) ??
+          (() => {
+            throw new Error(`Unknown execution for run: ${runId}`);
+          })(),
+      );
+      this.#db.exec("COMMIT");
+      return execution;
+    } catch (error) {
+      this.#db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  /**
+   * Terminalizes an execution from a local coordinator decision without
+   * inventing an external source timestamp. The first terminal reason is
+   * immutable; exact retries return the existing projection.
+   */
+  terminalizeExecution(
+    runId: string,
+    input: TerminalizeExecutionInput,
+  ): RunExecution {
+    assertNonEmpty(runId, "runId");
+    if (!["FAILED", "CANCELLED"].includes(input.state)) {
+      throw new Error("execution terminal state must be FAILED or CANCELLED.");
+    }
+    assertNonEmpty(input.reason, "execution.terminalReason");
+
+    this.#db.exec("BEGIN IMMEDIATE");
+    try {
+      this.#assertMutableRun(runId);
+      const row = this.#executionRow(runId);
+      if (!row) {
+        throw new Error(`Unknown execution for run: ${runId}`);
+      }
+      const current = this.#executionFromRow(row);
+
+      if (current.state === "FAILED" || current.state === "CANCELLED") {
+        if (current.state !== input.state) {
+          throw new Error(
+            `Execution is already terminalized as ${current.state}.`,
+          );
+        }
+        if (
+          current.terminalReason !== undefined &&
+          current.terminalReason !== input.reason
+        ) {
+          throw new Error(
+            "Execution is already terminalized with a different reason.",
+          );
+        }
+        if (current.terminalReason === input.reason) {
+          this.#db.exec("COMMIT");
+          return current;
+        }
+      } else if (!canTransitionExecution(current.state, input.state)) {
+        throw new Error(
+          `Invalid execution state transition: ${current.state} -> ${input.state}`,
+        );
+      }
+
+      const terminalizedAt = now();
+      const result = this.#db
+        .prepare(`
+          UPDATE run_executions SET
+            state = ?,
+            terminal_reason = ?,
+            updated_at = ?
+          WHERE run_id = ?
+        `)
+        .run(input.state, input.reason, terminalizedAt, runId);
+      if (result.changes !== 1) {
+        throw new Error("Execution terminal state was not persisted.");
+      }
+
+      const execution = this.#executionFromRow(
+        this.#executionRow(runId) ??
+          (() => {
+            throw new Error(`Unknown execution for run: ${runId}`);
+          })(),
+      );
+      this.#db.exec("COMMIT");
+      return execution;
+    } catch (error) {
+      this.#db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  listOpenExecutions(adapterId: string): RunExecution[] {
+    assertNonEmpty(adapterId, "adapterId");
+    const rows = this.#db
+      .prepare(`
+        SELECT e.*
+        FROM run_executions e
+        JOIN runs r ON r.run_id = e.run_id
+        LEFT JOIN outputs o ON o.run_id = e.run_id
+        WHERE e.adapter_id = ?
+          AND r.state = 'running'
+          AND (
+            e.state IN ('CREATED', 'STARTING', 'RUNNING')
+            OR (e.state = 'CANDIDATE_READY' AND o.run_id IS NULL)
+          )
+        ORDER BY e.created_at, e.run_id
+      `)
+      .all(adapterId) as SqlRow[];
+    return rows.map((row) => this.#executionFromRow(row));
+  }
+
   recordOutput(runId: string, input: RecordOutputInput): OutputEnvelope {
+    return this.#recordOutput(runId, input, false);
+  }
+
+  /**
+   * Records the single output for a run, or returns the existing envelope when
+   * an adapter retries the same write after losing the original response.
+   */
+  recordOutputOnce(runId: string, input: RecordOutputInput): OutputEnvelope {
+    return this.#recordOutput(runId, input, true);
+  }
+
+  #recordOutput(
+    runId: string,
+    input: RecordOutputInput,
+    idempotent: boolean,
+  ): OutputEnvelope {
+    assertNonEmpty(runId, "runId");
     assertPositiveSafeInteger(input.basedOn.revision, "output.basedOn.revision");
     assertDigest(input.basedOn.digest, "output.basedOn.digest");
     const artifact = normalizeContentRef(input.artifact, "output.artifact");
@@ -444,6 +1460,9 @@ export class ContextKernel {
     if (input.agentSessionId !== undefined) {
       assertNonEmpty(input.agentSessionId, "output.agentSessionId");
     }
+    if (input.agentTurnId !== undefined) {
+      assertNonEmpty(input.agentTurnId, "output.agentTurnId");
+    }
     if (input.producedAt !== undefined) {
       assertNonEmpty(input.producedAt, "output.producedAt");
     }
@@ -451,6 +1470,10 @@ export class ContextKernel {
       throw new Error("output.summary must be a string.");
     }
     const metadata = normalizeMetadata(input.metadata, "output.metadata");
+    const notAfter = normalizeOptionalTimestamp(
+      input.notAfter,
+      "output.notAfter",
+    );
     if (
       typeof input.artifactBytes !== "string" &&
       !(input.artifactBytes instanceof Uint8Array)
@@ -465,16 +1488,121 @@ export class ContextKernel {
 
     this.#db.exec("BEGIN IMMEDIATE");
     try {
+      const executionBinding = this.#db
+        .prepare(`
+          SELECT
+            external_session_id, external_turn_id,
+            external_prompt_digest, external_runtime_digest, state
+          FROM run_executions
+          WHERE run_id = ?
+        `)
+        .get(runId) as SqlRow | undefined;
+      if (
+        executionBinding !== undefined &&
+        input.agentSessionId !==
+          text(executionBinding, "external_session_id")
+      ) {
+        throw new Error(
+          "Output agentSessionId must match the bound execution session.",
+        );
+      }
+      const executionTurnId =
+        executionBinding === undefined
+          ? null
+          : optionalText(executionBinding, "external_turn_id");
+      if (
+        executionTurnId !== null &&
+        input.agentTurnId !== executionTurnId
+      ) {
+        throw new Error(
+          "Output agentTurnId must match the pinned execution turn.",
+        );
+      }
+
+      if (idempotent) {
+        const existing = this.#db
+          .prepare("SELECT envelope_json FROM outputs WHERE run_id = ?")
+          .get(runId) as SqlRow | undefined;
+        if (existing) {
+          const output = JSON.parse(
+            text(existing, "envelope_json"),
+          ) as OutputEnvelope;
+          if (!outputMatchesInput(output, runId, input, artifact, metadata)) {
+            throw new Error("Run already has a different output.");
+          }
+          this.#db.exec("COMMIT");
+          return output;
+        }
+      }
+
       this.#assertMutableRun(runId);
+      if (executionBinding !== undefined) {
+        if (text(executionBinding, "state") !== "CANDIDATE_READY") {
+          throw new Error(
+            "A bound execution can record output only from CANDIDATE_READY.",
+          );
+        }
+        if (
+          executionTurnId === null ||
+          optionalDigest(
+            executionBinding,
+            "external_prompt_digest",
+          ) === null ||
+          optionalDigest(
+            executionBinding,
+            "external_runtime_digest",
+          ) === null
+        ) {
+          throw new Error(
+            "A bound execution must pin its external turn, prompt digest, and runtime digest before recording output.",
+          );
+        }
+        if (input.agentTurnId !== executionTurnId) {
+          throw new Error(
+            "Output agentTurnId must match the pinned execution turn.",
+          );
+        }
+      }
       const run = this.#db
         .prepare(`
-          SELECT proposal_id, base_result_generation
-          FROM runs
-          WHERE run_id = ?
+          SELECT
+            r.proposal_id, r.base_result_generation,
+            e.deadline_at execution_deadline_at
+          FROM runs r
+          LEFT JOIN run_executions e ON e.run_id = r.run_id
+          WHERE r.run_id = ?
         `)
         .get(runId) as SqlRow | undefined;
       if (!run) {
         throw new Error(`Unknown run: ${runId}`);
+      }
+      const transactionNow = now();
+      const transactionNowNs = timestampNanoseconds(
+        transactionNow,
+        "output.transactionNow",
+      );
+      const executionDeadline = optionalText(
+        run,
+        "execution_deadline_at",
+      );
+      const effectiveDeadline = [notAfter, executionDeadline]
+        .filter(
+          (value): value is string =>
+            value !== undefined && value !== null,
+        )
+        .reduce<string | undefined>((earliest, value) => {
+          if (earliest === undefined) return value;
+          return timestampNanoseconds(value, "output.deadline") <
+            timestampNanoseconds(earliest, "output.deadline")
+            ? value
+            : earliest;
+        }, undefined);
+      if (
+        effectiveDeadline !== undefined &&
+        transactionNowNs >=
+          timestampNanoseconds(effectiveDeadline, "output.deadline")
+      ) {
+        throw new OutputDeadlineExceededError(runId, effectiveDeadline);
       }
 
       const output: OutputEnvelope = {
@@ -489,10 +1617,13 @@ export class ContextKernel {
         basedOnResultGeneration: number(run, "base_result_generation"),
         resultDigest: artifact.digest,
         artifacts: [artifact],
-        producedAt: input.producedAt ?? now(),
+        producedAt: input.producedAt ?? transactionNow,
         ...(input.agentSessionId === undefined
           ? {}
           : { agentSessionId: input.agentSessionId }),
+        ...(input.agentTurnId === undefined
+          ? {}
+          : { agentTurnId: input.agentTurnId }),
         ...(input.summary === undefined ? {} : { summary: input.summary }),
         ...(metadata === undefined ? {} : { metadata }),
       };
@@ -866,6 +1997,135 @@ export class ContextKernel {
     }
   }
 
+  #executionRow(runId: string): SqlRow | undefined {
+    return this.#db
+      .prepare(`
+        SELECT
+          run_id, adapter_id, external_task_id, external_session_id,
+          external_turn_id, external_prompt_digest,
+          external_runtime_digest, external_execution_id, state,
+          context_revision, context_digest, worktrees_json, deadline_at,
+          source_updated_at, terminal_reason, metadata_json, created_at,
+          updated_at
+        FROM run_executions
+        WHERE run_id = ?
+      `)
+      .get(runId) as SqlRow | undefined;
+  }
+
+  #executionFromRow(row: SqlRow): RunExecution {
+    const runId = text(row, "run_id");
+    const adapterId = text(row, "adapter_id");
+    const externalTaskId = text(row, "external_task_id");
+    const externalSessionId = text(row, "external_session_id");
+    const externalTurnId = optionalText(row, "external_turn_id");
+    const externalPromptDigest = optionalDigest(
+      row,
+      "external_prompt_digest",
+    );
+    const externalRuntimeDigest = optionalDigest(
+      row,
+      "external_runtime_digest",
+    );
+    const externalExecutionId = optionalText(row, "external_execution_id");
+    const state = text(row, "state");
+    const contextRevision = number(row, "context_revision");
+    const contextDigest = digestText(row, "context_digest");
+    const deadlineAt = optionalText(row, "deadline_at");
+    const sourceUpdatedAt = optionalText(row, "source_updated_at");
+    const terminalReason = optionalText(row, "terminal_reason");
+    const metadataJson = optionalText(row, "metadata_json");
+    const createdAt = text(row, "created_at");
+    const updatedAt = text(row, "updated_at");
+
+    assertNonEmpty(runId, "stored execution.runId");
+    assertNonEmpty(adapterId, "stored execution.adapterId");
+    assertNonEmpty(externalTaskId, "stored execution.externalTaskId");
+    assertNonEmpty(externalSessionId, "stored execution.externalSessionId");
+    if (externalTurnId !== null) {
+      assertNonEmpty(externalTurnId, "stored execution.externalTurnId");
+    }
+    if (externalExecutionId !== null) {
+      assertNonEmpty(
+        externalExecutionId,
+        "stored execution.externalExecutionId",
+      );
+    }
+    assertRunExecutionState(state, "stored execution.state");
+    assertPositiveSafeInteger(
+      contextRevision,
+      "stored execution.context.revision",
+    );
+    if (deadlineAt !== null) {
+      timestampNanoseconds(deadlineAt, "stored execution.deadlineAt");
+    }
+    if (sourceUpdatedAt !== null) {
+      timestampNanoseconds(
+        sourceUpdatedAt,
+        "stored execution.sourceUpdatedAt",
+      );
+    }
+    if (terminalReason !== null) {
+      assertNonEmpty(terminalReason, "stored execution.terminalReason");
+      if (state !== "FAILED" && state !== "CANCELLED") {
+        throw new Error(
+          "Stored execution terminal reason requires a terminal state.",
+        );
+      }
+    }
+    timestampNanoseconds(createdAt, "stored execution.createdAt");
+    timestampNanoseconds(updatedAt, "stored execution.updatedAt");
+
+    let worktrees: readonly RunExecutionWorktree[];
+    try {
+      worktrees = normalizeWorktrees(
+        JSON.parse(text(row, "worktrees_json")) as RunExecutionWorktree[],
+        "stored execution.worktrees",
+      );
+    } catch (error) {
+      throw new Error("Stored execution worktrees are corrupt.", {
+        cause: error,
+      });
+    }
+
+    let metadata: Readonly<Record<string, JsonValue>> | undefined;
+    if (metadataJson !== null) {
+      try {
+        metadata = normalizeMetadata(
+          JSON.parse(metadataJson) as Readonly<Record<string, JsonValue>>,
+          "stored execution.metadata",
+        );
+      } catch (error) {
+        throw new Error("Stored execution metadata is corrupt.", {
+          cause: error,
+        });
+      }
+    }
+
+    return {
+      runId,
+      adapterId,
+      externalTaskId,
+      externalSessionId,
+      state,
+      context: {
+        revision: contextRevision,
+        digest: contextDigest,
+      },
+      worktrees,
+      createdAt,
+      updatedAt,
+      ...(externalTurnId === null ? {} : { externalTurnId }),
+      ...(externalPromptDigest === null ? {} : { externalPromptDigest }),
+      ...(externalRuntimeDigest === null ? {} : { externalRuntimeDigest }),
+      ...(externalExecutionId === null ? {} : { externalExecutionId }),
+      ...(deadlineAt === null ? {} : { deadlineAt }),
+      ...(sourceUpdatedAt === null ? {} : { sourceUpdatedAt }),
+      ...(terminalReason === null ? {} : { terminalReason }),
+      ...(metadata === undefined ? {} : { metadata }),
+    };
+  }
+
   #assertMutableRun(runId: string): void {
     const row = this.#db
       .prepare("SELECT state FROM runs WHERE run_id = ?")
@@ -910,14 +2170,21 @@ export class ContextKernel {
           h.desired_revision, h.desired_digest, h.result_generation,
           o.output_id, o.based_on_revision, o.based_on_digest,
           o.artifact_digest, o.bytes_verified,
+          o.envelope_json output_envelope_json,
           a.approved, a.context_digest approval_context_digest,
           a.output_digest approval_output_digest,
           a.evidence_set_digest approval_evidence_set_digest,
-          a.approval_digest, a.record_json approval_record_json
+          a.approval_digest, a.record_json approval_record_json,
+          e.state execution_state,
+          e.external_session_id execution_external_session_id,
+          e.external_turn_id execution_external_turn_id,
+          e.external_prompt_digest execution_external_prompt_digest,
+          e.external_runtime_digest execution_external_runtime_digest
         FROM runs r
         JOIN proposal_heads h ON h.proposal_id = r.proposal_id
         LEFT JOIN outputs o ON o.run_id = r.run_id
         LEFT JOIN approvals a ON a.run_id = r.run_id
+        LEFT JOIN run_executions e ON e.run_id = r.run_id
         WHERE r.run_id = ?
       `)
       .get(runId) as SqlRow | undefined;
@@ -938,8 +2205,59 @@ export class ContextKernel {
     if (text(row, "state") === "promoted") {
       return { ready: false, reason: "run_already_promoted", row };
     }
+    const executionState = optionalText(row, "execution_state");
+    if (executionState !== null && executionState !== "CANDIDATE_READY") {
+      const reason =
+        executionState === "CANCELLED"
+          ? "execution_cancelled"
+          : executionState === "FAILED"
+            ? "execution_failed"
+            : "execution_not_candidate_ready";
+      return { ready: false, reason, row };
+    }
     if (row.based_on_revision === null || row.based_on_revision === undefined) {
       return { ready: false, reason: "missing_output", row };
+    }
+    if (executionState !== null) {
+      const executionSessionId = optionalText(
+        row,
+        "execution_external_session_id",
+      );
+      const executionTurnId = optionalText(
+        row,
+        "execution_external_turn_id",
+      );
+      const executionPromptDigest = optionalDigest(
+        row,
+        "execution_external_prompt_digest",
+      );
+      const executionRuntimeDigest = optionalDigest(
+        row,
+        "execution_external_runtime_digest",
+      );
+      const outputEnvelopeJson = optionalText(row, "output_envelope_json");
+      let outputEnvelope: OutputEnvelope | undefined;
+      if (outputEnvelopeJson !== null) {
+        try {
+          outputEnvelope = JSON.parse(outputEnvelopeJson) as OutputEnvelope;
+        } catch {
+          outputEnvelope = undefined;
+        }
+      }
+      if (
+        executionSessionId === null ||
+        executionTurnId === null ||
+        executionPromptDigest === null ||
+        executionRuntimeDigest === null ||
+        outputEnvelope?.agentSessionId !== executionSessionId ||
+        outputEnvelope.agentTurnId !== executionTurnId
+      ) {
+        return {
+          ready: false,
+          reason: "execution_output_binding_mismatch",
+          row,
+        };
+      }
     }
     if (
       number(row, "based_on_revision") !== number(row, "base_revision") ||
@@ -1132,8 +2450,58 @@ export class ContextKernel {
         require_approval INTEGER NOT NULL,
         evidence_set_digest TEXT NOT NULL,
         state TEXT NOT NULL CHECK (state IN ('running', 'promoted')),
+        task_kind TEXT NOT NULL DEFAULT 'implementation',
         created_at TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS run_executions (
+        run_id TEXT PRIMARY KEY,
+        adapter_id TEXT NOT NULL,
+        external_task_id TEXT NOT NULL,
+        external_session_id TEXT NOT NULL,
+        external_turn_id TEXT,
+        external_prompt_digest TEXT,
+        external_runtime_digest TEXT,
+        external_execution_id TEXT,
+        state TEXT NOT NULL CHECK (
+          state IN (
+            'CREATED', 'STARTING', 'RUNNING',
+            'CANDIDATE_READY', 'FAILED', 'CANCELLED'
+          )
+        ),
+        terminal_reason TEXT,
+        context_revision INTEGER NOT NULL,
+        context_digest TEXT NOT NULL,
+        worktrees_json TEXT NOT NULL,
+        deadline_at TEXT,
+        source_updated_at TEXT,
+        metadata_json TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY (run_id) REFERENCES runs(run_id),
+        UNIQUE (adapter_id, external_session_id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_run_executions_open
+      ON run_executions (adapter_id, state);
+
+      CREATE TABLE IF NOT EXISTS external_event_inbox (
+        adapter_id TEXT NOT NULL,
+        event_key TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        event_type TEXT NOT NULL,
+        payload_digest TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        source_updated_at TEXT NOT NULL,
+        ignored_as_stale INTEGER NOT NULL,
+        observed_at TEXT NOT NULL,
+        processed_at TEXT NOT NULL,
+        PRIMARY KEY (adapter_id, event_key),
+        FOREIGN KEY (run_id) REFERENCES run_executions(run_id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_external_event_inbox_run
+      ON external_event_inbox (run_id);
 
       CREATE TABLE IF NOT EXISTS outputs (
         output_id TEXT PRIMARY KEY,
@@ -1219,6 +2587,98 @@ export class ContextKernel {
 
       INSERT OR IGNORE INTO schema_migrations (version, applied_at)
       VALUES (1, CURRENT_TIMESTAMP);
+
+      INSERT OR IGNORE INTO schema_migrations (version, applied_at)
+      VALUES (2, CURRENT_TIMESTAMP);
     `);
+
+    this.#db.exec("BEGIN IMMEDIATE");
+    try {
+      const executionColumns = this.#db
+        .prepare("PRAGMA table_info(run_executions)")
+        .all() as SqlRow[];
+      if (
+        !executionColumns.some(
+          (column) => text(column, "name") === "terminal_reason",
+        )
+      ) {
+        this.#db.exec(
+          "ALTER TABLE run_executions ADD COLUMN terminal_reason TEXT",
+        );
+      }
+      this.#db
+        .prepare(`
+          INSERT OR IGNORE INTO schema_migrations (version, applied_at)
+          VALUES (3, CURRENT_TIMESTAMP)
+        `)
+        .run();
+      if (
+        !executionColumns.some(
+          (column) => text(column, "name") === "external_turn_id",
+        )
+      ) {
+        this.#db.exec(
+          "ALTER TABLE run_executions ADD COLUMN external_turn_id TEXT",
+        );
+      }
+      this.#db
+        .prepare(`
+          INSERT OR IGNORE INTO schema_migrations (version, applied_at)
+          VALUES (4, CURRENT_TIMESTAMP)
+        `)
+        .run();
+      if (
+        !executionColumns.some(
+          (column) => text(column, "name") === "external_prompt_digest",
+        )
+      ) {
+        this.#db.exec(
+          "ALTER TABLE run_executions ADD COLUMN external_prompt_digest TEXT",
+        );
+      }
+      this.#db
+        .prepare(`
+          INSERT OR IGNORE INTO schema_migrations (version, applied_at)
+          VALUES (5, CURRENT_TIMESTAMP)
+        `)
+        .run();
+      if (
+        !executionColumns.some(
+          (column) => text(column, "name") === "external_runtime_digest",
+        )
+      ) {
+        this.#db.exec(
+          "ALTER TABLE run_executions ADD COLUMN external_runtime_digest TEXT",
+        );
+      }
+      this.#db
+        .prepare(`
+          INSERT OR IGNORE INTO schema_migrations (version, applied_at)
+          VALUES (6, CURRENT_TIMESTAMP)
+        `)
+        .run();
+      const runColumns = this.#db
+        .prepare("PRAGMA table_info(runs)")
+        .all() as SqlRow[];
+      if (
+        !runColumns.some(
+          (column) => text(column, "name") === "task_kind",
+        )
+      ) {
+        this.#db.exec(
+          "ALTER TABLE runs ADD COLUMN task_kind TEXT NOT NULL DEFAULT 'implementation'",
+        );
+      }
+      this.#db
+        .prepare(`
+          INSERT OR IGNORE INTO schema_migrations (version, applied_at)
+          VALUES (7, CURRENT_TIMESTAMP)
+        `)
+        .run();
+      this.#db.exec("COMMIT");
+    } catch (error) {
+      this.#db.exec("ROLLBACK");
+      throw error;
+    }
   }
 }

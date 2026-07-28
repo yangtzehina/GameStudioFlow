@@ -100,6 +100,7 @@ const output = {
   artifacts: [artifact],
   producedAt: "2026-07-28T20:05:00.000Z",
   agentSessionId: "SESSION-0001",
+  agentTurnId: "TURN-0001",
 };
 const evidence = {
   protocolVersion: PROTOCOL_VERSION,
@@ -183,6 +184,7 @@ test("all six schemas compile and accept their valid wire records", () => {
 test("schemas reject malformed digests, empty or duplicate policies, and extras", () => {
   const ajv = createValidator();
   const validateContext = ajv.getSchema(schemas[0].$id);
+  const validateOutput = ajv.getSchema(schemas[2].$id);
   const validateEvidence = ajv.getSchema(schemas[3].$id);
 
   const badContext = structuredClone(snapshot);
@@ -198,6 +200,7 @@ test("schemas reject malformed digests, empty or duplicate policies, and extras"
   assert.equal(validateContext(emptyPolicyContext), false);
 
   assert.equal(validateEvidence({ ...evidence, untrustedExtra: true }), false);
+  assert.equal(validateOutput({ ...output, agentTurnId: "" }), false);
 });
 
 test("run policy is frozen explicitly, including approval requirement", () => {

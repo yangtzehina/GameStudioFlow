@@ -62,11 +62,18 @@ Mattermost 和 Kandev 是独立部署的外部服务。本项目不会复制、v
 5. 修改 Context，验证旧 Run 无法 Promotion。
 6. 对当前候选执行人工审批与原子 Promotion。
 
-当前进度和非目标见 [开发路线](docs/roadmap.md)。
+M0 的 Context Kernel 已完成首个可运行版本。M1 已实现 Kandev Adapter、执行投影、
+原始 prompt/runtime/turn 冻结、宿主机 Git 候选补丁、恢复监督器和 fail-closed
+Gate，并有自动化覆盖；但它仍是安全基础，不是可生产发布。真实
+Kandev/Codex 探针已经建立 Task、Session、独立 worktree 与冻结 Context 的绑定，
+当前虚拟机却不能创建 Codex 所需的嵌套 Linux sandbox/host-proxy bridge，因此
+“真实 Agent 修改仓库”仍未完成。实机证据和剩余信任边界见
+[M1 Runtime Probe](docs/evidence/m1-runtime-probe.md) 与
+[M1 Kandev 契约](docs/m1-kandev-contract.md)。
 
 ## 开发
 
-要求 Node.js 24+。安装并验证当前 M0：
+要求 Node.js 24+。安装并验证当前仓库：
 
 ```bash
 npm install
@@ -74,14 +81,19 @@ npm run check
 npm run build
 ```
 
-当前整仓包含 34 项测试：6 项 Bridge 配置/HTTP 测试、17 项 Context Kernel
-事务与 Gate 测试、11 项协议、摘要和 JSON Schema 测试。
+测试覆盖协议与 Schema、Context Kernel 事务、Kandev 契约、Bridge
+协调器、候选制品和失败关闭路径；测试数量由测试运行器输出，不在文档中维护一个
+容易过期的副本。
 
 本地 Compose 入口和环境变量见 [deploy/README.md](deploy/README.md)。Bridge
-目前只开放健康端点，尚未对 Mattermost 或 Kandev 执行写操作。M0 Kernel
-当前只持久化 `running` 与 `promoted` 两种 Run 状态；它会校验调用方提交内容的
-digest 和绑定关系，但可信 CI 来源、Mattermost 认证身份、通用外部事件去重以及
-outbox 投递都要由后续 Adapter 实现。
+服务开放健康与就绪端点；就绪检查会实际打开 Context Kernel 并探测 Kandev 的
+Codex 能力。独立的 `m1:slice` CLI 会创建 Kandev Task/Session，强制使用
+`exec-worktree`，回读权威 Session/turn/message，并由 Bridge 所在宿主机直接用
+Git 生成完整补丁和 Candidate manifest。这要求 Bridge/CLI 能以同一路径读取
+Kandev worktree；Compose 通过 `AGENT_WORKSPACE_ROOT` 提供显式同路径挂载，source
+repository 与 worktree 都必须位于其中。它不会启用 auto-approve 或 full access，
+也不会自动 Promotion；可信 CI、Mattermost 认证审批和 outbox 投递仍属于后续
+里程碑。
 
 提交代码前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)。安全问题请按 [SECURITY.md](SECURITY.md) 私下报告。
 
@@ -97,6 +109,14 @@ GameStudioFlow is an open-source orchestration layer for end-to-end game develop
 
 The project owns the workflow protocol and promotion gate. Mattermost remains the collaboration surface, Kandev remains the external agent runtime, and Git/CI remains the source of code and verification evidence. Neither Mattermost nor Kandev source code is vendored into this repository.
 
-The current M0 kernel implements immutable context, frozen runs, digest/binding checks, and atomic promotion. Trusted CI provenance, authenticated approvals, external-event ingestion, and outbox delivery are later adapter milestones.
+The M0 kernel implements immutable context, frozen runs, digest/binding checks,
+external-execution projections, idempotent external-event ingestion, and
+atomic promotion. The M1 safety foundation pins the raw Kandev prompt, runtime,
+turn, worktree, and host-generated Git patch and adds restart recovery. It is
+not production-ready: a successful code-changing Codex slice still requires an
+Agent Host capable of running Codex's normal Linux sandbox, and Kandev still
+needs either a restricted M1 task-MCP mode or a trusted single-user control
+plane. Trusted CI provenance, authenticated approvals, and outbox delivery
+remain later milestones.
 
 GameStudioFlow is licensed under Apache-2.0. External services and tools retain their own licenses and terms.

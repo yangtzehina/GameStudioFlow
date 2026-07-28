@@ -48,8 +48,12 @@ services:
       mattermost:
         condition: service_started
     environment:
+      ARTIFACT_DIRECTORY: /var/lib/gamestudioflow/artifacts
       DATABASE_PATH: /var/lib/gamestudioflow/workflow-bridge.sqlite
       HOST: 0.0.0.0
+      KANDEV_AGENT_PROFILE_ID: ${KANDEV_AGENT_PROFILE_ID}
+      KANDEV_REQUEST_TIMEOUT_MS: ${KANDEV_REQUEST_TIMEOUT_MS:-10000}
+      KANDEV_TOKEN: ${KANDEV_TOKEN:-}
       KANDEV_URL: ${KANDEV_URL}
       MATTERMOST_URL: http://mattermost:8065
       PORT: 8787
@@ -70,6 +74,9 @@ services:
       - "${WORKFLOW_BRIDGE_PORT:-8787}:8787"
     volumes:
       - workflow-bridge-data:/var/lib/gamestudioflow
+      # M1 reads the authoritative Kandev worktree with host Git. Kandev,
+      # the CLI, and this container must use this exact absolute path.
+      - ${AGENT_WORKSPACE_ROOT}:${AGENT_WORKSPACE_ROOT}
 
 volumes:
   mattermost-bleve-indexes:

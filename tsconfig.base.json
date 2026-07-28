@@ -15,6 +15,9 @@
       "@gamestudioflow/context-kernel": [
         "packages/context-kernel/src/index.ts"
       ],
+      "@gamestudioflow/kandev-adapter": [
+        "packages/kandev-adapter/src/index.ts"
+      ],
       "@gamestudioflow/protocol": [
         "packages/protocol/src/index.ts"
       ]

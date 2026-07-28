@@ -6,6 +6,7 @@
     "declaration": true,
     "declarationMap": true,
     "outDir": "dist",
+    "paths": {},
     "rootDir": "src",
     "sourceMap": true
   },

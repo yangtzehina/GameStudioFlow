@@ -16,10 +16,21 @@ interface HealthResponse {
 
 interface ReadinessResponse {
   readonly service: typeof SERVICE_NAME;
-  readonly status: "ready";
-  readonly checks: {
+  readonly status: "ready" | "not_ready";
+  readonly checks: Readonly<{
     readonly configuration: "ok";
-  };
+    readonly contextKernel?: "ok" | "error";
+    readonly kandev?: "ok" | "error";
+    readonly kandevAgentStatus?: string;
+  }>;
+}
+
+export interface WorkflowBridgeProbes {
+  readonly contextKernel?: () => boolean;
+  readonly kandev?: () => Promise<{
+    readonly ok: boolean;
+    readonly agentStatus: string;
+  }>;
 }
 
 function writeJson(
@@ -38,7 +49,11 @@ function writeJson(
   response.end(payload);
 }
 
-function route(request: IncomingMessage, response: ServerResponse): void {
+async function route(
+  request: IncomingMessage,
+  response: ServerResponse,
+  probes: WorkflowBridgeProbes,
+): Promise<void> {
   const pathname = new URL(request.url ?? "/", "http://workflow-bridge").pathname;
 
   if (request.method !== "GET") {
@@ -56,12 +71,36 @@ function route(request: IncomingMessage, response: ServerResponse): void {
   }
 
   if (pathname === "/readyz") {
-    writeJson(response, 200, {
+    const checks: {
+      configuration: "ok";
+      contextKernel?: "ok" | "error";
+      kandev?: "ok" | "error";
+      kandevAgentStatus?: string;
+    } = {
+      configuration: "ok",
+    };
+    let ready = true;
+    if (probes.contextKernel !== undefined) {
+      const healthy = probes.contextKernel();
+      checks.contextKernel = healthy ? "ok" : "error";
+      ready &&= healthy;
+    }
+    if (probes.kandev !== undefined) {
+      try {
+        const result = await probes.kandev();
+        checks.kandev = result.ok ? "ok" : "error";
+        checks.kandevAgentStatus = result.agentStatus;
+        ready &&= result.ok;
+      } catch {
+        checks.kandev = "error";
+        checks.kandevAgentStatus = "unreachable";
+        ready = false;
+      }
+    }
+    writeJson(response, ready ? 200 : 503, {
       service: SERVICE_NAME,
-      status: "ready",
-      checks: {
-        configuration: "ok",
-      },
+      status: ready ? "ready" : "not_ready",
+      checks,
     });
     return;
   }
@@ -71,6 +110,15 @@ function route(request: IncomingMessage, response: ServerResponse): void {
 
 export function createWorkflowBridgeServer(
   _config: WorkflowBridgeConfig,
+  probes: WorkflowBridgeProbes = {},
 ): Server {
-  return createServer(route);
+  return createServer((request, response) => {
+    void route(request, response, probes).catch(() => {
+      if (!response.headersSent) {
+        writeJson(response, 500, { error: "internal_error" });
+        return;
+      }
+      response.destroy();
+    });
+  });
 }

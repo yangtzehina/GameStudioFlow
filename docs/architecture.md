@@ -16,8 +16,10 @@ Proposal
 
 ## 组件
 
-以下描述目标端到端组件边界。当前 M0 只完成协议、独立 Context Kernel 和 Bridge
-健康端点，实际 Adapter 进度以[开发路线](roadmap.md)为准。
+以下描述目标端到端组件边界。M0 协议与 Context Kernel 已完成，M1 的 Kandev
+Adapter、execution projection 和 fail-closed 候选收集基础也已实现；当前 VM 的
+嵌套 Linux sandbox 限制仍阻塞真实代码修改切片。实际进度以
+[开发路线](roadmap.md)和[M1 实机证据](evidence/m1-runtime-probe.md)为准。
 
 ### Mattermost：协作面
 

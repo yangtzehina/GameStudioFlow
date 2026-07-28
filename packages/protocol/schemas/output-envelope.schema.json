@@ -55,6 +55,10 @@
       "type": "string",
       "minLength": 1
     },
+    "agentTurnId": {
+      "type": "string",
+      "minLength": 1
+    },
     "summary": {
       "type": "string"
     },

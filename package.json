@@ -9,11 +9,14 @@
     "packages/*"
   ],
   "scripts": {
-    "build": "npm run build --workspace @gamestudioflow/protocol && npm run build --workspace @gamestudioflow/context-kernel && npm run build --workspace @gamestudioflow/workflow-bridge",
+    "build": "npm run build --workspace @gamestudioflow/protocol && npm run build --workspace @gamestudioflow/context-kernel && npm run build --workspace @gamestudioflow/kandev-adapter && npm run build --workspace @gamestudioflow/workflow-bridge",
     "dev": "npm --workspace @gamestudioflow/workflow-bridge run dev",
     "start": "npm --workspace @gamestudioflow/workflow-bridge run start",
     "test": "npm run test --workspaces --if-present",
+    "test:kandev-adapter": "npm test --workspace @gamestudioflow/kandev-adapter",
+    "audit:kandev-prompt": "node scripts/audit-kandev-prompt-digest.mjs",
     "typecheck": "npm run typecheck --workspaces --if-present",
+    "typecheck:kandev-adapter": "npm run typecheck --workspace @gamestudioflow/kandev-adapter",
     "check": "npm run typecheck && npm test"
   },
   "engines": {
