@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gamestudioflow.dev/schemas/protocol/v1/approval.schema.json",
+  "title": "GameStudioFlow Approval",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "protocolVersion",
+    "approvalId",
+    "proposalId",
+    "runId",
+    "outputId",
+    "outputDigest",
+    "basedOn",
+    "evidenceSetDigest",
+    "decision",
+    "actor",
+    "decidedAt"
+  ],
+  "properties": {
+    "protocolVersion": {
+      "const": "1.0"
+    },
+    "approvalId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "proposalId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "runId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "outputId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "outputDigest": {
+      "$ref": "context.schema.json#/$defs/Sha256Digest"
+    },
+    "basedOn": {
+      "$ref": "context.schema.json#/$defs/BaseContextRef"
+    },
+    "evidenceSetDigest": {
+      "$ref": "context.schema.json#/$defs/Sha256Digest"
+    },
+    "decision": {
+      "enum": [
+        "approved",
+        "rejected"
+      ]
+    },
+    "actor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "subjectId",
+        "provider"
+      ],
+      "properties": {
+        "subjectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "provider": {
+          "type": "string",
+          "minLength": 1
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "decidedAt": {
+      "type": "string",
+      "minLength": 1
+    },
+    "comment": {
+      "type": "string"
+    }
+  }
+}

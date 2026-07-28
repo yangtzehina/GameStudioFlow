@@ -1,0 +1,18 @@
+node_modules/
+dist/
+coverage/
+*.log
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+.env
+.DS_Store
+.idea/
+.vscode/
+
+# Runtime state and credentials must never enter the repository.
+.runtime/
+.deploy-state/
+.kandev-data/
+agent-credentials/
+workspaces/

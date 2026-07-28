@@ -1,0 +1,124 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gamestudioflow.dev/schemas/protocol/v1/promotion-decision.schema.json",
+  "title": "GameStudioFlow Promotion Decision",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "protocolVersion",
+    "decisionId",
+    "idempotencyKey",
+    "proposalId",
+    "runId",
+    "status",
+    "basedOn",
+    "observedCurrentContext",
+    "expectedResultGeneration",
+    "evidenceSetDigest",
+    "reasons",
+    "decidedAt"
+  ],
+  "properties": {
+    "protocolVersion": {
+      "const": "1.0"
+    },
+    "decisionId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "idempotencyKey": {
+      "type": "string",
+      "minLength": 1
+    },
+    "proposalId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "runId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "outputId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "status": {
+      "enum": [
+        "promoted",
+        "hold",
+        "rejected"
+      ]
+    },
+    "basedOn": {
+      "$ref": "context.schema.json#/$defs/BaseContextRef"
+    },
+    "observedCurrentContext": {
+      "$ref": "context.schema.json#/$defs/BaseContextRef"
+    },
+    "expectedResultGeneration": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "resultingResultGeneration": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "outputDigest": {
+      "$ref": "context.schema.json#/$defs/Sha256Digest"
+    },
+    "evidenceSetDigest": {
+      "$ref": "context.schema.json#/$defs/Sha256Digest"
+    },
+    "approvalDigest": {
+      "$ref": "context.schema.json#/$defs/Sha256Digest"
+    },
+    "reasons": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "decidedAt": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "dependentRequired": {
+    "outputId": [
+      "outputDigest"
+    ],
+    "outputDigest": [
+      "outputId"
+    ]
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "promoted"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "required": [
+          "outputId",
+          "outputDigest",
+          "resultingResultGeneration"
+        ]
+      },
+      "else": {
+        "not": {
+          "required": [
+            "resultingResultGeneration"
+          ]
+        }
+      }
+    }
+  ]
+}

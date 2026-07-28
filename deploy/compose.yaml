@@ -1,0 +1,82 @@
+name: gamestudioflow
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_USER: ${POSTGRES_USER}
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready --username "$${POSTGRES_USER}" --dbname "$${POSTGRES_DB}"
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    volumes:
+      - mattermost-postgres:/var/lib/postgresql/data
+
+  mattermost:
+    image: ${MATTERMOST_IMAGE}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      MM_SERVICESETTINGS_LISTENADDRESS: ":8065"
+      MM_SERVICESETTINGS_SITEURL: ${MATTERMOST_SITE_URL}
+      MM_SQLSETTINGS_DATASOURCE: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?sslmode=disable&connect_timeout=10
+      MM_SQLSETTINGS_DRIVERNAME: postgres
+    ports:
+      - "8065:8065"
+    volumes:
+      - mattermost-config:/mattermost/config
+      - mattermost-data:/mattermost/data
+      - mattermost-logs:/mattermost/logs
+      - mattermost-plugins:/mattermost/plugins
+      - mattermost-client-plugins:/mattermost/client/plugins
+      - mattermost-bleve-indexes:/mattermost/bleve-indexes
+
+  workflow-bridge:
+    build:
+      context: ..
+      dockerfile: apps/workflow-bridge/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      mattermost:
+        condition: service_started
+    environment:
+      DATABASE_PATH: /var/lib/gamestudioflow/workflow-bridge.sqlite
+      HOST: 0.0.0.0
+      KANDEV_URL: ${KANDEV_URL}
+      MATTERMOST_URL: http://mattermost:8065
+      PORT: 8787
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    healthcheck:
+      test:
+        - CMD
+        - wget
+        - --quiet
+        - --spider
+        - http://127.0.0.1:8787/readyz
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    ports:
+      - "${WORKFLOW_BRIDGE_PORT:-8787}:8787"
+    volumes:
+      - workflow-bridge-data:/var/lib/gamestudioflow
+
+volumes:
+  mattermost-bleve-indexes:
+  mattermost-client-plugins:
+  mattermost-config:
+  mattermost-data:
+  mattermost-logs:
+  mattermost-plugins:
+  mattermost-postgres:
+  workflow-bridge-data:

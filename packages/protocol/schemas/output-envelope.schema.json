@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gamestudioflow.dev/schemas/protocol/v1/output-envelope.schema.json",
+  "title": "GameStudioFlow Output Envelope",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "protocolVersion",
+    "outputId",
+    "runId",
+    "proposalId",
+    "basedOn",
+    "basedOnResultGeneration",
+    "resultDigest",
+    "artifacts",
+    "producedAt"
+  ],
+  "properties": {
+    "protocolVersion": {
+      "const": "1.0"
+    },
+    "outputId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "runId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "proposalId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "basedOn": {
+      "$ref": "context.schema.json#/$defs/BaseContextRef"
+    },
+    "basedOnResultGeneration": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "resultDigest": {
+      "$ref": "context.schema.json#/$defs/Sha256Digest"
+    },
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "$ref": "context.schema.json#/$defs/ContentRef"
+      }
+    },
+    "producedAt": {
+      "type": "string",
+      "minLength": 1
+    },
+    "agentSessionId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "summary": {
+      "type": "string"
+    },
+    "metadata": {
+      "type": "object"
+    }
+  }
+}

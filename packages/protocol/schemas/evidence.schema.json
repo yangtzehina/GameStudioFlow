@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gamestudioflow.dev/schemas/protocol/v1/evidence.schema.json",
+  "title": "GameStudioFlow Evidence Record",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "protocolVersion",
+    "evidenceId",
+    "runId",
+    "outputId",
+    "outputDigest",
+    "basedOn",
+    "kind",
+    "passed",
+    "artifact",
+    "producer",
+    "producedAt"
+  ],
+  "properties": {
+    "protocolVersion": {
+      "const": "1.0"
+    },
+    "evidenceId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "runId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "outputId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "outputDigest": {
+      "$ref": "context.schema.json#/$defs/Sha256Digest"
+    },
+    "basedOn": {
+      "$ref": "context.schema.json#/$defs/BaseContextRef"
+    },
+    "kind": {
+      "type": "string",
+      "minLength": 1
+    },
+    "passed": {
+      "type": "boolean"
+    },
+    "artifact": {
+      "$ref": "context.schema.json#/$defs/ContentRef"
+    },
+    "producer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "id"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "ci",
+            "agent",
+            "human",
+            "system"
+          ]
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "producedAt": {
+      "type": "string",
+      "minLength": 1
+    },
+    "metadata": {
+      "type": "object"
+    }
+  }
+}

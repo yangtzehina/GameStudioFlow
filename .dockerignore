@@ -1,0 +1,16 @@
+.git
+.gitignore
+.npm-cache
+**/node_modules
+**/dist
+coverage
+*.log
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+.env
+.runtime
+.deploy-state
+.kandev-data
+agent-credentials
+workspaces
