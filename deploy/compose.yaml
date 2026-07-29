@@ -48,7 +48,9 @@ services:
       mattermost:
         condition: service_started
     environment:
+      AGENT_WORKSPACE_ROOT: ${AGENT_WORKSPACE_ROOT}
       ARTIFACT_DIRECTORY: /var/lib/gamestudioflow/artifacts
+      BRIDGE_CONTROL_ROOT: /var/lib/gamestudioflow-control
       DATABASE_PATH: /var/lib/gamestudioflow/workflow-bridge.sqlite
       HOST: 0.0.0.0
       KANDEV_AGENT_PROFILE_ID: ${KANDEV_AGENT_PROFILE_ID}
@@ -59,6 +61,8 @@ services:
       PORT: 8787
     extra_hosts:
       - host.docker.internal:host-gateway
+    group_add:
+      - ${KANDEV_SHARED_GID}
     healthcheck:
       test:
         - CMD
@@ -74,9 +78,22 @@ services:
       - "${WORKFLOW_BRIDGE_PORT:-8787}:8787"
     volumes:
       - workflow-bridge-data:/var/lib/gamestudioflow
-      # M1 reads the authoritative Kandev worktree with host Git. Kandev,
-      # the CLI, and this container must use this exact absolute path.
-      - ${AGENT_WORKSPACE_ROOT}:${AGENT_WORKSPACE_ROOT}
+      - workflow-bridge-control:/var/lib/gamestudioflow-control
+      # Build a sparse read-only view: Kandev stores worktrees below
+      # <KANDEV_HOME_DIR>/tasks, but its data/, master key, and credentials
+      # must never be mounted into workflow-bridge.
+      - type: bind
+        source: ${AGENT_SOURCE_ROOT}
+        target: ${AGENT_SOURCE_ROOT}
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${KANDEV_TASKS_ROOT}
+        target: ${KANDEV_TASKS_ROOT}
+        read_only: true
+        bind:
+          create_host_path: false
 
 volumes:
   mattermost-bleve-indexes:
@@ -86,4 +103,5 @@ volumes:
   mattermost-logs:
   mattermost-plugins:
   mattermost-postgres:
+  workflow-bridge-control:
   workflow-bridge-data:

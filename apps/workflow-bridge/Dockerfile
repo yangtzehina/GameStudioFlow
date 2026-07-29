@@ -27,6 +27,7 @@ FROM node:24-alpine AS runtime
 RUN apk add --no-cache git
 
 ENV DATABASE_PATH=/var/lib/gamestudioflow/workflow-bridge.sqlite
+ENV BRIDGE_CONTROL_ROOT=/var/lib/gamestudioflow-control
 ENV HOST=0.0.0.0
 ENV NODE_ENV=production
 ENV PORT=8787
@@ -53,13 +54,17 @@ COPY --from=build --chown=node:node \
   /workspace/packages/protocol/dist \
   packages/protocol/dist
 
-RUN mkdir -p /var/lib/gamestudioflow \
-    && chown node:node /var/lib/gamestudioflow
+RUN mkdir -p \
+      /var/lib/gamestudioflow \
+      /var/lib/gamestudioflow-control \
+    && chown node:node \
+      /var/lib/gamestudioflow \
+      /var/lib/gamestudioflow-control
 
 USER node
 
 EXPOSE 8787
-VOLUME ["/var/lib/gamestudioflow"]
+VOLUME ["/var/lib/gamestudioflow", "/var/lib/gamestudioflow-control"]
 
 HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=3 \
   CMD wget --quiet --spider http://127.0.0.1:8787/healthz || exit 1

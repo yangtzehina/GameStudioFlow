@@ -95,8 +95,10 @@ turn 已完成、无 open turn、无活动 subagent/foreground/background、消�
 - 当前边界只适合 private/loopback、同一 PAT 下的可信单操作者。该操作者不得在
   Run 内使用任何内建 Kandev 工具，也不得在 seal 后 resume/spawn/mutate；
 - Bridge 候选收集直接读取 Kandev worktree 并运行 Git。Bridge/CLI 与 executor
-  必须共享同一路径文件系统；Compose 提供 `AGENT_WORKSPACE_ROOT` 显式同路径
-  挂载，但本 VM 尚未 runtime 验证；
+  必须共享同一路径文件系统；精确 pin 把 worktree 固定在
+  `<KANDEV_HOME_DIR>/tasks`，因此 Compose 仅稀疏只读挂载 source 与该 tasks
+  subtree，不暴露 Kandev `data/`、master key 或 Agent 凭据；Bridge 私有 control
+  volume 保存 Agent 不可写的隔离 Git metadata；
 - startup Supervisor 会恢复启动时已绑定 execution 的订阅、轮询、候选收集和
   绝对 deadline，但不会在运行中周期接管另一个 CLI 新创建的 Run；缺少持久
   ownership lease，异常 CLI 退出后需重启 Bridge 触发 adoption；
@@ -120,14 +122,14 @@ worktree 绑定。
 
 ## 下一次验证
 
-在独立 Linux Agent Host 上：
+在支持正常 Codex sandbox 的 Linux Host 上：
 
 1. 先用最小 Codex `workspace-write` 命令验证 bubblewrap、user namespace 与
    host-proxy bridge；
 2. 锁定 ACP bridge 精确版本和制品 digest，验证 Kandev 实际启动的就是该制品，
    并把 attestation 固定进 Run；
-3. 私网运行精确 pin 的 Kandev，并为 Bridge 提供同路径、最小权限的 worktree
-   共享（Compose 使用 `AGENT_WORKSPACE_ROOT`）；不要挂载无关仓库或凭据；
+3. 私网运行精确 pin 的 Kandev，并为 Bridge 以相同绝对路径稀疏只读挂载 source
+   与 `<KANDEV_HOME_DIR>/tasks`；不要整体挂载 Kandev home、无关仓库或凭据；
 4. 保持 structured profile、auto-approve/full access 关闭，以及中性 Workflow/
    无 hook Repository；
 5. 不批准任何 `*_kandev` 调用；如果出现其他权限请求，由人从持久化 message

@@ -6,7 +6,9 @@ import type { WorkflowBridgeConfig } from "../src/config.ts";
 import { createWorkflowBridgeServer } from "../src/server.ts";
 
 const config: WorkflowBridgeConfig = {
+  agentWorkspaceRoot: "/tmp",
   artifactDirectory: "/tmp/workflow-bridge-artifacts",
+  bridgeControlRoot: "/var/lib/gamestudioflow/control",
   databasePath: "/tmp/workflow-bridge.sqlite",
   host: "127.0.0.1",
   kandevAgentProfileId: "profile-codex-safe",

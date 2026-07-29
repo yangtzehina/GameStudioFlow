@@ -64,7 +64,8 @@ Mattermost 和 Kandev 是独立部署的外部服务。本项目不会复制、v
 
 M0 的 Context Kernel 已完成首个可运行版本。M1 已实现 Kandev Adapter、执行投影、
 原始 prompt/runtime/turn 冻结、宿主机 Git 候选补丁、恢复监督器和 fail-closed
-Gate，并有自动化覆盖；但它仍是安全基础，不是可生产发布。真实
+Gate，并有自动化覆盖。当前增量只补上了最核心的 source/worktree 真实路径、
+Git 基线与隔离校验；它仍是安全基础，不是可生产发布。真实
 Kandev/Codex 探针已经建立 Task、Session、独立 worktree 与冻结 Context 的绑定，
 当前虚拟机却不能创建 Codex 所需的嵌套 Linux sandbox/host-proxy bridge，因此
 “真实 Agent 修改仓库”仍未完成。实机证据和剩余信任边界见
@@ -90,10 +91,14 @@ npm run build
 Codex 能力。独立的 `m1:slice` CLI 会创建 Kandev Task/Session，强制使用
 `exec-worktree`，回读权威 Session/turn/message，并由 Bridge 所在宿主机直接用
 Git 生成完整补丁和 Candidate manifest。这要求 Bridge/CLI 能以同一路径读取
-Kandev worktree；Compose 通过 `AGENT_WORKSPACE_ROOT` 提供显式同路径挂载，source
-repository 与 worktree 都必须位于其中。它不会启用 auto-approve 或 full access，
-也不会自动 Promotion；可信 CI、Mattermost 认证审批和 outbox 投递仍属于后续
-里程碑。
+Kandev worktree；source repository 与 worktree 都必须位于同一个窄的
+`AGENT_WORKSPACE_ROOT` 中。Compose 只把 source subtree 与 Kandev 固定的
+`<KANDEV_HOME_DIR>/tasks` subtree 稀疏只读挂载给 Bridge，不暴露 Kandev
+database、master key 或 Agent 凭据。Bridge 使用容器私有 control volume 中的
+Git metadata 读取 raw-byte 状态与补丁，安全检查真实 index conflict，且不执行
+仓库配置的 filter、fsmonitor、textconv 或外部 diff。
+它不会启用 auto-approve 或 full access，也不会自动 Promotion；可信 CI、
+Mattermost 认证审批和 outbox 投递仍属于后续里程碑。
 
 提交代码前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)。安全问题请按 [SECURITY.md](SECURITY.md) 私下报告。
 
@@ -112,11 +117,12 @@ The project owns the workflow protocol and promotion gate. Mattermost remains th
 The M0 kernel implements immutable context, frozen runs, digest/binding checks,
 external-execution projections, idempotent external-event ingestion, and
 atomic promotion. The M1 safety foundation pins the raw Kandev prompt, runtime,
-turn, worktree, and host-generated Git patch and adds restart recovery. It is
-not production-ready: a successful code-changing Codex slice still requires an
-Agent Host capable of running Codex's normal Linux sandbox, and Kandev still
-needs either a restricted M1 task-MCP mode or a trusted single-user control
-plane. Trusted CI provenance, authenticated approvals, and outbox delivery
-remain later milestones.
+turn, worktree, and host-generated Git patch and adds restart recovery. The
+current increment adds a canonical source/worktree boundary and isolates host
+Git inspection from repository-controlled helpers. It is not production-ready:
+a successful code-changing Codex slice still requires a Linux host capable of
+running Codex's normal sandbox, and Kandev still needs either a restricted M1
+task-MCP mode or a trusted single-user control plane. Trusted CI provenance,
+authenticated approvals, and outbox delivery remain later milestones.
 
 GameStudioFlow is licensed under Apache-2.0. External services and tools retain their own licenses and terms.

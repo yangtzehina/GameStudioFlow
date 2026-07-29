@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
+  existsSync,
+  mkdirSync,
   mkdtempSync,
   realpathSync,
   rmSync,
@@ -38,9 +40,11 @@ import type {
 
 import {
   AUDITED_NEUTRAL_KANDEV_CONTEXT_DIGEST,
+  HostAgentWorkspaceBoundary,
   HostGitWorktreeInspector,
   KandevRunDeadlineExceededError,
   M1RunCoordinator,
+  type M1WorkspaceBoundary,
   type KandevCoordinatorClient,
 } from "../src/application/m1-run-coordinator.ts";
 import { ContentAddressedArtifactStore } from "../src/artifact-store.ts";
@@ -63,6 +67,12 @@ const TEST_NEUTRAL_KANDEV_CONTEXT_DIGEST = sha256Digest(
   TEST_NEUTRAL_KANDEV_CONTEXT,
 );
 
+function createBridgeControlRoot(): string {
+  return mkdtempSync(
+    path.join(path.dirname(process.cwd()), ".gameflow-m1-control-"),
+  );
+}
+
 test("pins the TrimSpace-normalized hidden prompt at the audited Kandev commit", () => {
   assert.equal(
     AUDITED_NEUTRAL_KANDEV_CONTEXT_DIGEST,
@@ -70,9 +80,208 @@ test("pins the TrimSpace-normalized hidden prompt at the audited Kandev commit",
   );
 });
 
-test("host Git inspector captures tracked bytes and rejects untracked files", () => {
-  const directory = mkdtempSync(path.join(tmpdir(), "gameflow-m1-git-"));
+test("Agent workspace boundary rejects escapes and verifies a clean prepared worktree", () => {
+  const directory = mkdtempSync(
+    path.join(tmpdir(), "gameflow-m1-boundary-"),
+  );
+  const controlRoot = createBridgeControlRoot();
+  const root = path.join(directory, "agent");
+  const source = path.join(root, "source");
+  const sibling = path.join(directory, "agent-evil", "source");
+  const worktree = path.join(root, "worktree");
   try {
+    mkdirSync(source, { recursive: true });
+    mkdirSync(sibling, { recursive: true });
+    for (const repository of [source, sibling]) {
+      execFileSync("git", ["init", "--quiet", repository]);
+      execFileSync("git", [
+        "-C",
+        repository,
+        "config",
+        "user.name",
+        "M1 Test",
+      ]);
+      execFileSync("git", [
+        "-C",
+        repository,
+        "config",
+        "user.email",
+        "m1@example.invalid",
+      ]);
+      writeFileSync(path.join(repository, "tracked.txt"), "base\n");
+      execFileSync("git", ["-C", repository, "add", "tracked.txt"]);
+      execFileSync("git", [
+        "-C",
+        repository,
+        "commit",
+        "--quiet",
+        "-m",
+        "base",
+      ]);
+    }
+    execFileSync("git", [
+      "-C",
+      source,
+      "worktree",
+      "add",
+      "--quiet",
+      "--detach",
+      worktree,
+      "HEAD",
+    ]);
+    const baseCommit = execFileSync(
+      "git",
+      ["-C", source, "rev-parse", "HEAD"],
+      { encoding: "utf8" },
+    ).trim();
+    const boundary = new HostAgentWorkspaceBoundary(root, controlRoot);
+
+    assert.equal(boundary.source(source), realpathSync.native(source));
+    assert.equal(
+      boundary.preparedWorktree(worktree, baseCommit),
+      realpathSync.native(worktree),
+    );
+    assert.throws(
+      () => boundary.source(root),
+      /strict descendant/,
+    );
+    assert.throws(
+      () => boundary.source(sibling),
+      /strict descendant/,
+    );
+    mkdirSync(path.join(source, "nested"));
+    assert.throws(
+      () => boundary.source(path.join(source, "nested")),
+      /exact Git worktree top level/,
+    );
+    symlinkSync(source, path.join(root, "source-link"), "dir");
+    assert.throws(
+      () => boundary.source(path.join(root, "source-link")),
+      /symlink alias/,
+    );
+    assert.throws(
+      () =>
+        boundary.preparedWorktree(
+          worktree,
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ),
+      /HEAD does not match/,
+    );
+    writeFileSync(path.join(worktree, "untracked.txt"), "dirty\n");
+    assert.throws(
+      () => boundary.preparedWorktree(worktree, baseCommit),
+      /must be clean/,
+    );
+    rmSync(path.join(worktree, "untracked.txt"));
+    writeFileSync(path.join(source, "tracked.txt"), "staged-only\n");
+    execFileSync("git", ["-C", source, "add", "tracked.txt"]);
+    writeFileSync(path.join(source, "tracked.txt"), "base\n");
+    assert.throws(
+      () => boundary.source(source),
+      /must be clean/,
+    );
+    execFileSync("git", ["-C", source, "reset", "--hard", "HEAD"]);
+    execFileSync("git", [
+      "-C",
+      source,
+      "update-index",
+      "--add",
+      "--cacheinfo",
+      `160000,${baseCommit},vendor/child`,
+    ]);
+    execFileSync("git", [
+      "-C",
+      source,
+      "commit",
+      "--quiet",
+      "-m",
+      "add unsupported gitlink",
+    ]);
+    assert.throws(
+      () => boundary.source(source),
+      /Git submodules are not supported/,
+    );
+  } finally {
+    rmSync(directory, { force: true, recursive: true });
+    rmSync(controlRoot, { force: true, recursive: true });
+  }
+});
+
+test("Agent workspace boundary rejects an otherwise-clean staged-only index", () => {
+  const root = mkdtempSync(
+    path.join(tmpdir(), "gameflow-m1-staged-index-"),
+  );
+  const controlRoot = createBridgeControlRoot();
+  const repository = path.join(root, "repository");
+  try {
+    mkdirSync(repository);
+    execFileSync("git", ["init", "--quiet", repository]);
+    execFileSync("git", [
+      "-C",
+      repository,
+      "config",
+      "user.name",
+      "M1 Test",
+    ]);
+    execFileSync("git", [
+      "-C",
+      repository,
+      "config",
+      "user.email",
+      "m1@example.invalid",
+    ]);
+    writeFileSync(path.join(repository, "tracked.txt"), "base\n");
+    execFileSync("git", ["-C", repository, "add", "tracked.txt"]);
+    execFileSync("git", [
+      "-C",
+      repository,
+      "commit",
+      "--quiet",
+      "-m",
+      "base",
+    ]);
+    writeFileSync(path.join(repository, "tracked.txt"), "staged\n");
+    execFileSync("git", ["-C", repository, "add", "tracked.txt"]);
+    writeFileSync(path.join(repository, "tracked.txt"), "base\n");
+
+    execFileSync("git", [
+      "-C",
+      repository,
+      "diff",
+      "--quiet",
+      "HEAD",
+      "--",
+      "tracked.txt",
+    ]);
+    assert.notEqual(
+      execFileSync(
+        "git",
+        ["-C", repository, "diff", "--cached", "--name-only"],
+        { encoding: "utf8" },
+      ).trim(),
+      "",
+    );
+    assert.throws(
+      () =>
+        new HostAgentWorkspaceBoundary(
+          root,
+          controlRoot,
+        ).source(repository),
+      /source repository must be clean/,
+    );
+  } finally {
+    rmSync(root, { force: true, recursive: true });
+    rmSync(controlRoot, { force: true, recursive: true });
+  }
+});
+
+test("host Git inspector isolates repository helpers and rejects untracked files", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "gameflow-m1-git-"));
+  const controlRoot = createBridgeControlRoot();
+  const directory = path.join(root, "repository");
+  try {
+    mkdirSync(directory);
+    const helperMarker = path.join(root, "helper-ran");
     execFileSync("git", ["init", "--quiet", directory]);
     execFileSync("git", ["-C", directory, "config", "user.name", "M1 Test"]);
     execFileSync("git", [
@@ -83,14 +292,79 @@ test("host Git inspector captures tracked bytes and rejects untracked files", ()
       "m1@example.invalid",
     ]);
     writeFileSync(path.join(directory, "combat.js"), "export const parry = 1;\n");
-    execFileSync("git", ["-C", directory, "add", "combat.js"]);
+    writeFileSync(path.join(directory, "process.dat"), "before\n");
+    writeFileSync(
+      path.join(directory, "repo-helper.sh"),
+      [
+        "#!/bin/sh",
+        `printf 'ran\\n' >> '${helperMarker}'`,
+        "cat",
+        "",
+      ].join("\n"),
+    );
+    writeFileSync(
+      path.join(directory, ".gitattributes"),
+      [
+        "combat.js filter=hostile diff=hostile",
+        "process.dat filter=process-hostile",
+        "",
+      ].join("\n"),
+    );
+    execFileSync("git", ["-C", directory, "add", "."]);
     execFileSync("git", ["-C", directory, "commit", "--quiet", "-m", "base"]);
+    execFileSync("git", [
+      "-C",
+      directory,
+      "config",
+      "core.fsmonitor",
+      "sh repo-helper.sh",
+    ]);
+    execFileSync("git", [
+      "-C",
+      directory,
+      "config",
+      "filter.process-hostile.process",
+      "sh repo-helper.sh",
+    ]);
+    execFileSync("git", [
+      "-C",
+      directory,
+      "config",
+      "filter.hostile.clean",
+      "sh repo-helper.sh",
+    ]);
+    execFileSync("git", [
+      "-C",
+      directory,
+      "config",
+      "diff.hostile.textconv",
+      "sh repo-helper.sh",
+    ]);
+    execFileSync("git", [
+      "-C",
+      directory,
+      "config",
+      "diff.external",
+      "sh repo-helper.sh",
+    ]);
+    execFileSync("git", [
+      "-C",
+      directory,
+      "config",
+      "diff.hostile.command",
+      "sh repo-helper.sh",
+    ]);
+    new HostAgentWorkspaceBoundary(root, controlRoot).source(
+      directory,
+    );
+    assert.equal(existsSync(helperMarker), false);
     const baseCommit = execFileSync(
       "git",
       ["-C", directory, "rev-parse", "HEAD"],
       { encoding: "utf8" },
     ).trim();
     writeFileSync(path.join(directory, "combat.js"), "export const parry = 2;\n");
+    writeFileSync(path.join(directory, "process.dat"), "after\n");
     const execution = {
       runId: "run-git-inspector",
       adapterId: "kandev",
@@ -103,18 +377,127 @@ test("host Git inspector captures tracked bytes and rejects untracked files", ()
       createdAt: "2026-07-28T12:00:00.000Z",
       updatedAt: "2026-07-28T12:00:00.000Z",
     } satisfies RunExecution;
-    const inspector = new HostGitWorktreeInspector();
+    const inspector = new HostGitWorktreeInspector(
+      root,
+      controlRoot,
+    );
     const snapshot = inspector.snapshot(execution);
     assert.equal(snapshot.headCommit, baseCommit);
     assert.match(Buffer.from(snapshot.patchBytes).toString("utf8"), /parry = 2/);
+    assert.equal(existsSync(helperMarker), false);
 
     writeFileSync(path.join(directory, "untracked.txt"), "not in diff\n");
     assert.throws(
       () => inspector.snapshot(execution),
-      /untracked file omitted by Kandev cumulative diff/,
+      /untracked file omitted by the raw-byte host patch/,
     );
   } finally {
-    rmSync(directory, { force: true, recursive: true });
+    rmSync(root, { force: true, recursive: true });
+    rmSync(controlRoot, { force: true, recursive: true });
+  }
+});
+
+test("host Git inspector rejects the linked worktree's real unmerged index", () => {
+  const root = mkdtempSync(
+    path.join(tmpdir(), "gameflow-m1-conflict-"),
+  );
+  const controlRoot = createBridgeControlRoot();
+  const source = path.join(root, "source");
+  const worktree = path.join(root, "worktree");
+  try {
+    mkdirSync(source);
+    execFileSync("git", ["init", "--quiet", source]);
+    execFileSync("git", [
+      "-C",
+      source,
+      "config",
+      "user.name",
+      "M1 Test",
+    ]);
+    execFileSync("git", [
+      "-C",
+      source,
+      "config",
+      "user.email",
+      "m1@example.invalid",
+    ]);
+    writeFileSync(path.join(source, "combat.js"), "base\n");
+    execFileSync("git", ["-C", source, "add", "combat.js"]);
+    execFileSync("git", [
+      "-C",
+      source,
+      "commit",
+      "--quiet",
+      "-m",
+      "base",
+    ]);
+    execFileSync("git", [
+      "-C",
+      source,
+      "branch",
+      "conflict-side",
+    ]);
+    execFileSync("git", [
+      "-C",
+      source,
+      "worktree",
+      "add",
+      "--quiet",
+      "-b",
+      "candidate-main",
+      worktree,
+      "HEAD",
+    ]);
+    execFileSync("git", [
+      "-C",
+      source,
+      "switch",
+      "--quiet",
+      "conflict-side",
+    ]);
+    writeFileSync(path.join(source, "combat.js"), "side\n");
+    execFileSync("git", ["-C", source, "commit", "-qam", "side"]);
+    writeFileSync(path.join(worktree, "combat.js"), "main\n");
+    execFileSync("git", ["-C", worktree, "commit", "-qam", "main"]);
+    assert.throws(() => {
+      execFileSync("git", [
+        "-C",
+        worktree,
+        "merge",
+        "--no-edit",
+        "conflict-side",
+      ]);
+    });
+
+    const headCommit = execFileSync(
+      "git",
+      ["-C", worktree, "rev-parse", "HEAD"],
+      { encoding: "utf8" },
+    ).trim();
+    const execution = {
+      runId: "run-git-conflict",
+      adapterId: "kandev",
+      externalTaskId: "task-git-conflict",
+      externalSessionId: "session-git-conflict",
+      state: "CANDIDATE_READY",
+      context: { revision: 1, digest: sha256Digest("context") },
+      worktrees: [{ path: worktree }],
+      metadata: { expected_base_commit: headCommit },
+      createdAt: "2026-07-28T12:00:00.000Z",
+      updatedAt: "2026-07-28T12:00:00.000Z",
+    } satisfies RunExecution;
+
+    assert.throws(
+      () =>
+        new HostGitWorktreeInspector(
+          root,
+          controlRoot,
+        ).snapshot(execution),
+      /unresolved Git index conflict/,
+    );
+  } finally {
+    rmSync(root, { force: true, recursive: true });
+    rmSync(controlRoot, { force: true, recursive: true });
   }
 });
 
@@ -773,6 +1156,7 @@ function fixture(
     readonly artifactStoreFactory?: (
       directory: string,
     ) => ContentAddressedArtifactStore;
+    readonly workspaceBoundary?: M1WorkspaceBoundary;
   } = {},
 ): {
   readonly directory: string;
@@ -809,6 +1193,18 @@ function fixture(
               patch_digest: sha256Digest(patchBytes),
             }),
           };
+        },
+      },
+      workspaceBoundary: options.workspaceBoundary ?? {
+        controlRoot: "/bridge/control",
+        root: "/host/private",
+        source: (candidate) => realpathSync.native(candidate),
+        preparedWorktree: (candidate) => {
+          try {
+            return realpathSync.native(candidate);
+          } catch {
+            return path.resolve(candidate);
+          }
         },
       },
       unknownStartFenceClock: {
@@ -1241,6 +1637,45 @@ test("M1 stops a launched session that has no worktree binding", async () => {
           ...WORKTREE_EXECUTION,
         }),
       /launch readiness timed out/,
+    );
+    assert.equal(client.cancelCalls, 1);
+    assert.equal(client.stopCalls, 1);
+  } finally {
+    kernel.close();
+    rmSync(directory, { force: true, recursive: true });
+  }
+});
+
+test("M1 rejects an unreadable prepared worktree before starting the Agent", async () => {
+  const { directory, kernel, client, coordinator } = fixture({
+    workspaceBoundary: {
+      controlRoot: "/bridge/control",
+      root: "/host/private",
+      source: (candidate) => realpathSync.native(candidate),
+      preparedWorktree: () => {
+        throw new Error(
+          "M1 prepared worktree must exist and be locally readable",
+        );
+      },
+    },
+  });
+  try {
+    kernel.publishContext(
+      "PROP-WORKTREE-HOST-BOUNDARY",
+      manifest("PROP-WORKTREE-HOST-BOUNDARY"),
+    );
+    const run = kernel.startRun(
+      "PROP-WORKTREE-HOST-BOUNDARY",
+      "codex",
+    );
+
+    await assert.rejects(
+      () => coordinator.launch(m1LaunchInput(run)),
+      /prepared worktree must exist and be locally readable/,
+    );
+    assert.deepEqual(
+      client.launchInputs.map((input) => input.intent),
+      ["prepare"],
     );
     assert.equal(client.cancelCalls, 1);
     assert.equal(client.stopCalls, 1);

@@ -17,11 +17,14 @@ The fixture has no third-party dependencies:
 npm test
 ```
 
-The real M1 run must start from a copied standalone Git repository. Do not point
-Kandev at the GameStudioFlow checkout itself. For example:
+The real M1 run must start from a copied standalone Git repository strictly
+below the configured `AGENT_WORKSPACE_ROOT`. Do not point Kandev at the
+GameStudioFlow checkout itself. For example:
 
 ```bash
-M1_REPO="$(mktemp -d)/m1-perfect-parry"
+M1_REPO="$AGENT_SOURCE_ROOT/m1-perfect-parry"
+mkdir -p "$AGENT_SOURCE_ROOT"
+test ! -e "$M1_REPO"
 cp -R examples/m1-codex "$M1_REPO"
 git -C "$M1_REPO" init --initial-branch=main
 git -C "$M1_REPO" add .
@@ -36,12 +39,15 @@ both executor identifiers to the M1 CLI:
 
 ```bash
 WORKTREE_PROFILE_ID="$(
-  curl --fail --silent "$KANDEV_URL/api/v1/executor-profiles" |
+  curl --fail --silent \
+    --header "Authorization: Bearer $KANDEV_TOKEN" \
+    "$KANDEV_URL/api/v1/executor-profiles" |
     jq -er '.profiles[] | select(.executor_type == "worktree") | .id' |
     head -n 1
 )"
 
-npm --workspace @gamestudioflow/workflow-bridge run m1:slice -- \
+docker compose --project-directory deploy exec workflow-bridge \
+  npm -w @gamestudioflow/workflow-bridge run m1:slice:prod -- \
   --repo "$M1_REPO" \
   --workspace-id <workspace-id> \
   --workflow-id <workflow-id> \
@@ -54,4 +60,6 @@ npm --workspace @gamestudioflow/workflow-bridge run m1:slice -- \
 The source repository must remain unchanged. Agent edits belong in the
 Kandev-owned session worktree, and the coordinator fails closed if that
 worktree cannot be proven. `KANDEV_AGENT_PROFILE_ID` is required by the Bridge;
-the optional CLI flag, when supplied, must match it exactly.
+the optional CLI flag, when supplied, must match it exactly. M1 currently uses
+raw-byte Git inspection and rejects staged-but-uncommitted new files, so this
+fixture keeps its test file in the baseline commit for the Agent to edit.

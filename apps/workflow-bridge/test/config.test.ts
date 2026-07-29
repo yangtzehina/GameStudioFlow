@@ -1,10 +1,31 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import {
+  chmodSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { after, test } from "node:test";
 
-import { loadConfig } from "../src/config.ts";
+import { loadConfig, loadM1SliceConfig } from "../src/config.ts";
+
+const EXISTING_WORKSPACE_ROOT = realpathSync.native(process.cwd());
+const BRIDGE_CONTROL_ROOT = mkdtempSync(
+  path.join(path.dirname(process.cwd()), ".gameflow-config-control-"),
+);
+
+after(() => {
+  rmSync(BRIDGE_CONTROL_ROOT, { force: true, recursive: true });
+});
 
 test("loads the required integration configuration", () => {
   const config = loadConfig({
+    AGENT_WORKSPACE_ROOT: EXISTING_WORKSPACE_ROOT,
+    BRIDGE_CONTROL_ROOT,
     DATABASE_PATH: "/tmp/workflow-bridge.sqlite",
     HOST: "127.0.0.1",
     KANDEV_AGENT_PROFILE_ID: "profile-codex-safe",
@@ -22,10 +43,14 @@ test("loads the required integration configuration", () => {
   assert.equal(config.kandevRequestTimeoutMs, 10_000);
   assert.equal(config.kandevToken, undefined);
   assert.equal(config.kandevAgentProfileId, "profile-codex-safe");
+  assert.equal(config.agentWorkspaceRoot, EXISTING_WORKSPACE_ROOT);
+  assert.equal(config.bridgeControlRoot, BRIDGE_CONTROL_ROOT);
 });
 
 test("loads Kandev authentication and artifact settings without placing secrets in URLs", () => {
   const config = loadConfig({
+    AGENT_WORKSPACE_ROOT: EXISTING_WORKSPACE_ROOT,
+    BRIDGE_CONTROL_ROOT,
     ARTIFACT_DIRECTORY: "/srv/gameflow/cas",
     DATABASE_PATH: "/srv/gameflow/bridge.sqlite",
     KANDEV_AGENT_PROFILE_ID: "profile-codex-safe",
@@ -41,6 +66,37 @@ test("loads Kandev authentication and artifact settings without placing secrets 
   assert.equal(config.kandevUrl.href, "https://kandev.example.com/");
 });
 
+test("loads the M1 slice configuration without Mattermost", () => {
+  const config = loadM1SliceConfig({
+    AGENT_WORKSPACE_ROOT: EXISTING_WORKSPACE_ROOT,
+    BRIDGE_CONTROL_ROOT,
+    DATABASE_PATH: "/tmp/m1-slice.sqlite",
+    KANDEV_AGENT_PROFILE_ID: "profile-codex-safe",
+    KANDEV_URL: "http://127.0.0.1:38429",
+    MATTERMOST_URL: "not-used-by-m1",
+  });
+
+  assert.equal(config.databasePath, "/tmp/m1-slice.sqlite");
+  assert.equal(config.agentWorkspaceRoot, EXISTING_WORKSPACE_ROOT);
+  assert.equal(config.bridgeControlRoot, BRIDGE_CONTROL_ROOT);
+  assert.equal(config.kandevUrl.href, "http://127.0.0.1:38429/");
+  assert.equal("mattermostUrl" in config, false);
+});
+
+test("the full service configuration still requires Mattermost", () => {
+  assert.throws(
+    () =>
+      loadConfig({
+        AGENT_WORKSPACE_ROOT: EXISTING_WORKSPACE_ROOT,
+        BRIDGE_CONTROL_ROOT,
+        DATABASE_PATH: "/tmp/workflow-bridge.sqlite",
+        KANDEV_AGENT_PROFILE_ID: "profile-codex-safe",
+        KANDEV_URL: "http://127.0.0.1:38429",
+      }),
+    /MATTERMOST_URL is required/,
+  );
+});
+
 test("rejects missing required configuration", () => {
   assert.throws(
     () => loadConfig({}),
@@ -52,6 +108,8 @@ test("rejects unsupported integration URL protocols", () => {
   assert.throws(
     () =>
       loadConfig({
+        AGENT_WORKSPACE_ROOT: EXISTING_WORKSPACE_ROOT,
+        BRIDGE_CONTROL_ROOT,
         DATABASE_PATH: "/tmp/workflow-bridge.sqlite",
         KANDEV_AGENT_PROFILE_ID: "profile-codex-safe",
         KANDEV_URL: "file:///tmp/kandev",
@@ -65,6 +123,8 @@ test("rejects URL credentials and invalid Kandev timeouts", () => {
   assert.throws(
     () =>
       loadConfig({
+        AGENT_WORKSPACE_ROOT: EXISTING_WORKSPACE_ROOT,
+        BRIDGE_CONTROL_ROOT,
         DATABASE_PATH: "/tmp/workflow-bridge.sqlite",
         KANDEV_AGENT_PROFILE_ID: "profile-codex-safe",
         KANDEV_URL: "https://token@example.com",
@@ -76,6 +136,8 @@ test("rejects URL credentials and invalid Kandev timeouts", () => {
   assert.throws(
     () =>
       loadConfig({
+        AGENT_WORKSPACE_ROOT: EXISTING_WORKSPACE_ROOT,
+        BRIDGE_CONTROL_ROOT,
         DATABASE_PATH: "/tmp/workflow-bridge.sqlite",
         KANDEV_AGENT_PROFILE_ID: "profile-codex-safe",
         KANDEV_REQUEST_TIMEOUT_MS: "0",
@@ -90,10 +152,156 @@ test("requires an explicit Kandev agent profile", () => {
   assert.throws(
     () =>
       loadConfig({
+        AGENT_WORKSPACE_ROOT: EXISTING_WORKSPACE_ROOT,
         DATABASE_PATH: "/tmp/workflow-bridge.sqlite",
         KANDEV_URL: "https://kandev.example.com",
         MATTERMOST_URL: "https://chat.example.com",
       }),
     /KANDEV_AGENT_PROFILE_ID is required/,
   );
+});
+
+test("requires an absolute existing Agent workspace directory", () => {
+  const base = {
+    BRIDGE_CONTROL_ROOT,
+    DATABASE_PATH: "/tmp/m1-slice.sqlite",
+    KANDEV_AGENT_PROFILE_ID: "profile-codex-safe",
+    KANDEV_URL: "http://127.0.0.1:38429",
+  };
+
+  assert.throws(
+    () => loadM1SliceConfig(base),
+    /AGENT_WORKSPACE_ROOT is required/,
+  );
+  assert.throws(
+    () =>
+      loadM1SliceConfig({
+        ...base,
+        AGENT_WORKSPACE_ROOT: "relative/workspaces",
+      }),
+    /AGENT_WORKSPACE_ROOT must be an absolute path/,
+  );
+  assert.throws(
+    () =>
+      loadM1SliceConfig({
+        ...base,
+        AGENT_WORKSPACE_ROOT:
+          "/definitely-missing-gamestudioflow-agent-workspace",
+      }),
+    /AGENT_WORKSPACE_ROOT must reference an existing directory/,
+  );
+  assert.throws(
+    () =>
+      loadM1SliceConfig({
+        ...base,
+        AGENT_WORKSPACE_ROOT: realpathSync.native(tmpdir()),
+      }),
+    /must not contain the host temporary directory/,
+  );
+
+  const directory = mkdtempSync(path.join(tmpdir(), "gameflow-config-"));
+  const file = path.join(directory, "not-a-directory");
+  writeFileSync(file, "fixture");
+  try {
+    assert.throws(
+      () =>
+        loadM1SliceConfig({
+          ...base,
+          AGENT_WORKSPACE_ROOT: file,
+        }),
+      /AGENT_WORKSPACE_ROOT must reference an existing directory/,
+    );
+  } finally {
+    rmSync(directory, { force: true, recursive: true });
+  }
+});
+
+test("canonicalizes an Agent workspace symlink with realpath", () => {
+  const directory = mkdtempSync(path.join(tmpdir(), "gameflow-workspace-"));
+  const alias = `${directory}-alias`;
+  symlinkSync(directory, alias, "dir");
+  try {
+    const config = loadM1SliceConfig({
+      AGENT_WORKSPACE_ROOT: alias,
+      BRIDGE_CONTROL_ROOT,
+      DATABASE_PATH: "/tmp/m1-slice.sqlite",
+      KANDEV_AGENT_PROFILE_ID: "profile-codex-safe",
+      KANDEV_URL: "http://127.0.0.1:38429",
+    });
+
+    assert.equal(
+      config.agentWorkspaceRoot,
+      realpathSync.native(directory),
+    );
+  } finally {
+    rmSync(alias, { force: true });
+    rmSync(directory, { force: true, recursive: true });
+  }
+});
+
+test("requires a private Bridge control root outside Agent writable paths", () => {
+  const base = {
+    AGENT_WORKSPACE_ROOT: EXISTING_WORKSPACE_ROOT,
+    DATABASE_PATH: "/tmp/m1-slice.sqlite",
+    KANDEV_AGENT_PROFILE_ID: "profile-codex-safe",
+    KANDEV_URL: "http://127.0.0.1:38429",
+  };
+
+  assert.throws(
+    () => loadM1SliceConfig(base),
+    /BRIDGE_CONTROL_ROOT is required/,
+  );
+  assert.throws(
+    () =>
+      loadM1SliceConfig({
+        ...base,
+        BRIDGE_CONTROL_ROOT: "relative/control",
+      }),
+    /BRIDGE_CONTROL_ROOT must be an absolute path/,
+  );
+  assert.throws(
+    () =>
+      loadM1SliceConfig({
+        ...base,
+        BRIDGE_CONTROL_ROOT: EXISTING_WORKSPACE_ROOT,
+      }),
+    /must not overlap AGENT_WORKSPACE_ROOT/,
+  );
+  assert.throws(
+    () =>
+      loadM1SliceConfig({
+        ...base,
+        BRIDGE_CONTROL_ROOT: realpathSync.native(tmpdir()),
+      }),
+    /must not overlap the host temporary directory/,
+  );
+
+  const parent = path.dirname(process.cwd());
+  const insecure = mkdtempSync(
+    path.join(parent, ".gameflow-insecure-control-"),
+  );
+  const alias = `${BRIDGE_CONTROL_ROOT}-alias`;
+  chmodSync(insecure, 0o777);
+  symlinkSync(BRIDGE_CONTROL_ROOT, alias, "dir");
+  try {
+    assert.throws(
+      () =>
+        loadM1SliceConfig({
+          ...base,
+          BRIDGE_CONTROL_ROOT: insecure,
+        }),
+      /not group\/world writable/,
+    );
+    assert.throws(
+      () =>
+        loadM1SliceConfig({
+          ...base,
+          BRIDGE_CONTROL_ROOT: alias,
+        }),
+      /must not use a symlink alias/,
+    );
+  } finally {
+    rmSync(alias, { force: true });
+    rmSync(insecure, { force: true, recursive: true });
+  }
 });
