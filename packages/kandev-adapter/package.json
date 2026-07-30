@@ -2,7 +2,7 @@
   "name": "@gamestudioflow/kandev-adapter",
   "version": "0.1.0",
   "description": "Fail-closed HTTP and WebSocket adapter for a separately deployed Kandev control plane.",
-  "license": "Apache-2.0",
+  "license": "MIT",
   "private": false,
   "type": "module",
   "sideEffects": false,

@@ -1,6 +1,6 @@
 # Third-party notices
 
-GameStudioFlow 自研代码采用 Apache-2.0。下列产品是计划中的外部运行时或集成目标，不会被复制或 vendor 到本仓库，也不会链接进 GameStudioFlow 二进制。
+GameStudioFlow 自研代码采用 MIT。下列产品是计划中的外部运行时或集成目标，不会被复制或 vendor 到本仓库，也不会链接进 GameStudioFlow 二进制。
 
 | 产品 | 用途 | 集成边界 | 上游许可信息 |
 |---|---|---|---|
@@ -9,7 +9,7 @@ GameStudioFlow 自研代码采用 Apache-2.0。下列产品是计划中的外部
 | Codex CLI、Claude Code、Kimi CLI、Pi 等 | AI Agent 执行工具 | 由 Kandev executor 单独安装和调用 | 各工具的许可证与服务条款 |
 | 模型 API/服务 | Agent 推理 | 用户自行配置凭据并直接使用提供方服务 | 各提供方服务条款 |
 
-外部服务出现在部署示例中，不代表其许可被 Apache-2.0 覆盖，也不代表其代码成为 GameStudioFlow 的衍生代码。
+外部服务出现在部署示例中，不代表其许可被 MIT 覆盖，也不代表其代码成为 GameStudioFlow 的衍生代码。
 
 ## 部署者责任
 

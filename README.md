@@ -104,7 +104,7 @@ Mattermost 认证审批和 outbox 投递仍属于后续里程碑。
 
 ## 许可证
 
-GameStudioFlow 自研代码使用 [Apache License 2.0](LICENSE)。
+GameStudioFlow 自研代码使用 [MIT License](LICENSE)。
 
 Mattermost、Kandev、Agent CLI、模型服务及其他外部组件分别受其自身许可证或服务条款约束。它们不是 GameStudioFlow 的组成代码，详见 [许可边界](docs/licensing.md) 和 [第三方声明](THIRD_PARTY_NOTICES.md)。
 
@@ -125,4 +125,4 @@ running Codex's normal sandbox, and Kandev still needs either a restricted M1
 task-MCP mode or a trusted single-user control plane. Trusted CI provenance,
 authenticated approvals, and outbox delivery remain later milestones.
 
-GameStudioFlow is licensed under Apache-2.0. External services and tools retain their own licenses and terms.
+GameStudioFlow is licensed under MIT. External services and tools retain their own licenses and terms.

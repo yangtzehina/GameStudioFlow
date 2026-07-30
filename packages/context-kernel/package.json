@@ -2,7 +2,7 @@
   "name": "@gamestudioflow/context-kernel",
   "version": "0.1.0",
   "description": "SQLite-backed context, evidence binding, approval, and atomic promotion kernel for GameStudioFlow.",
-  "license": "Apache-2.0",
+  "license": "MIT",
   "private": false,
   "type": "module",
   "sideEffects": false,

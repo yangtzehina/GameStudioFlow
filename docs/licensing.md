@@ -4,16 +4,16 @@
 
 ## GameStudioFlow
 
-本仓库中的自研源码、协议、文档和部署配置采用 Apache License 2.0，除非某个文件明确标注其他许可证。
+本仓库中的自研源码、协议、文档和部署配置采用 MIT License，除非某个文件明确标注其他许可证。
 
-Apache-2.0 允许使用、修改和商业发行，并包含明确的专利授权与 Notice 保留要求。
+MIT 允许使用、复制、修改、合并、发布、分发、再授权和商业发行，并要求在副本或重要部分中保留版权声明和许可文本。
 
 ## 外部服务
 
 推荐部署保持进程和仓库边界：
 
 ```text
-GameStudioFlow (Apache-2.0)
+GameStudioFlow (MIT)
        │ HTTP / WebSocket / Webhook
        ├────────────────────────── Mattermost（独立服务）
        └────────────────────────── Kandev（独立 AGPL-3.0 服务）
@@ -24,7 +24,7 @@ GameStudioFlow (Apache-2.0)
 - 复制 Mattermost 或 Kandev 源码；
 - 将其编译或静态/动态链接进 workflow-bridge；
 - 以 Git submodule 或 vendored package 方式重新发行其代码；
-- 宣称 Apache-2.0 覆盖这些外部产品。
+- 宣称 MIT 覆盖这些外部产品。
 
 通过公开网络接口调用独立服务，通常能建立清晰的工程和许可边界。边界是否足以满足某个司法辖区、修改方式或商业发行模式，仍应由项目方评估。
 
@@ -63,6 +63,6 @@ GameStudioFlow 只描述适配能力，不为用户授予这些工具或模型�
 1. 固定所有镜像与工具版本，避免使用不可复现的 `latest`。
 2. 生成 SBOM 和第三方许可证清单。
 3. 确认仓库中没有误提交上游源码或不兼容资产。
-4. 随发行包保留 Apache-2.0 LICENSE、适用 Notice 和第三方声明。
+4. 随发行包保留 MIT LICENSE、适用 Notice 和第三方声明。
 5. 若分发 Compose，标明镜像由用户独立取得并受各自条款约束。
 6. 若维护 Kandev/Mattermost Fork，在独立仓库和镜像中履行对应许可证义务。
