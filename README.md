@@ -97,6 +97,10 @@ Codex Seatbelt sandbox 和 Docker Desktop Bridge 完成真实代码修改，并�
 [历史 Linux VM Runtime Probe](docs/evidence/m1-runtime-probe.md) 与
 [M1 Kandev 契约](docs/m1-kandev-contract.md)。
 
+Raft 的 Agent 成员模型、消息唤醒/读取、Runtime Driver 与记忆分层研究见
+[Raft Agent 原生协作架构深度解析](docs/evidence/raft-agent-architecture-analysis.html)；
+该页面是第三方设计参考，不是本项目的运行依赖。
+
 仓库另含一个不接真实模型、不接 Mattermost 的 CodeAlta 式自研 Runtime P0。
 它已经验证 Runtime 中立契约、受限工具、可恢复 journal 和严格 Candidate 封存，
 用于判断长期自研成本，不替换当前 Kandev/Codex 默认链路。实现与 Pi、Kandev ACP

@@ -181,6 +181,9 @@ Candidate；存在经验证的非空 Git Diff 时才进入严格 Candidate Gate�
 [Mattermost × GameStudioFlow × Kandev 集成规范](mattermost-kandev-integration.md)。
 组件、trust boundary、状态所有权和端到端数据流可在浏览器中离线查看：
 [响应式架构图](mattermost-kandev-architecture.html)。
+Raft 的 Agent 原生频道可见性、消息投递/唤醒、Runtime Adapter、记忆分层，以及这些
+模式如何受控映射到本项目，见下列第三方设计参考（不是运行依赖或已采用组件）：
+[Raft Agent 原生协作架构深度解析](evidence/raft-agent-architecture-analysis.html)。
 
 ## 最小部署
 

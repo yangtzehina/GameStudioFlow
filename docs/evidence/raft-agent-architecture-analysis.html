@@ -1,0 +1,1264 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="Raft Agent 原生协作架构、消息流、Runtime Adapter、权限、记忆与 GameStudioFlow 适配分析。">
+  <title>Raft Agent 原生协作架构深度解析</title>
+  <style>
+    :root {
+      --bg: #f3f0e8;
+      --surface: #fffdf8;
+      --surface-2: #ebe7db;
+      --surface-3: #e1ddd0;
+      --ink: #18211e;
+      --muted: #5b6761;
+      --line: #c7cec8;
+      --line-strong: #87958d;
+      --teal: #126b62;
+      --teal-soft: #d8eee8;
+      --blue: #315e91;
+      --blue-soft: #dfe9f4;
+      --amber: #9a5b16;
+      --amber-soft: #f4e5cd;
+      --red: #9a403a;
+      --red-soft: #f3ddda;
+      --purple: #66519a;
+      --purple-soft: #e8e1f3;
+      --shadow: 0 18px 50px rgba(27, 37, 32, .09);
+      --radius: 18px;
+      --sans: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #101614;
+        --surface: #18201d;
+        --surface-2: #212a26;
+        --surface-3: #2b3530;
+        --ink: #edf3ef;
+        --muted: #a9b7af;
+        --line: #35433c;
+        --line-strong: #68786f;
+        --teal: #75d3c2;
+        --teal-soft: #153d36;
+        --blue: #8eb9e8;
+        --blue-soft: #20364d;
+        --amber: #efb36d;
+        --amber-soft: #48331f;
+        --red: #ef928a;
+        --red-soft: #482725;
+        --purple: #bca8ea;
+        --purple-soft: #332a4a;
+        --shadow: 0 20px 56px rgba(0, 0, 0, .25);
+      }
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      min-width: 320px;
+      color: var(--ink);
+      background:
+        radial-gradient(circle at 8% -5%, color-mix(in srgb, var(--teal) 13%, transparent), transparent 34rem),
+        radial-gradient(circle at 96% 8%, color-mix(in srgb, var(--blue) 10%, transparent), transparent 30rem),
+        var(--bg);
+      font-family: var(--sans);
+      line-height: 1.58;
+    }
+
+    a { color: var(--blue); text-underline-offset: 3px; }
+    code { font-family: var(--mono); font-size: .9em; }
+    button, a { -webkit-tap-highlight-color: transparent; }
+    button:focus-visible, a:focus-visible { outline: 3px solid color-mix(in srgb, var(--blue) 60%, transparent); outline-offset: 3px; }
+
+    .skip-link {
+      position: absolute;
+      top: 8px;
+      left: 8px;
+      z-index: 100;
+      transform: translateY(-150%);
+      padding: 8px 12px;
+      border-radius: 8px;
+      color: var(--ink);
+      background: var(--surface);
+    }
+    .skip-link:focus { transform: translateY(0); }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    .page {
+      width: min(1340px, calc(100% - 32px));
+      margin: 0 auto;
+      padding: 34px 0 72px;
+    }
+
+    .hero {
+      position: relative;
+      overflow: hidden;
+      display: grid;
+      grid-template-columns: minmax(0, 1.55fr) minmax(280px, .75fr);
+      gap: 28px;
+      align-items: end;
+      padding: clamp(28px, 5vw, 58px);
+      border: 1px solid var(--line);
+      border-radius: 28px;
+      background: color-mix(in srgb, var(--surface) 95%, transparent);
+      box-shadow: var(--shadow);
+    }
+
+    .hero::after {
+      content: "";
+      position: absolute;
+      top: -10rem;
+      right: -8rem;
+      width: 27rem;
+      height: 27rem;
+      border: 1px solid color-mix(in srgb, var(--teal) 28%, transparent);
+      border-radius: 50%;
+      box-shadow: 0 0 0 4rem color-mix(in srgb, var(--teal) 4%, transparent), 0 0 0 8rem color-mix(in srgb, var(--blue) 3%, transparent);
+      pointer-events: none;
+    }
+
+    .hero-main, .hero-verdict { position: relative; z-index: 1; }
+    .eyebrow {
+      margin: 0 0 10px;
+      color: var(--teal);
+      font-size: .78rem;
+      font-weight: 700;
+      letter-spacing: .13em;
+      text-transform: uppercase;
+    }
+
+    h1, h2, h3 { line-height: 1.18; letter-spacing: -.025em; }
+    h1 { max-width: 15ch; margin: 0; font-size: clamp(2.2rem, 6vw, 5rem); }
+    h2 { margin: 0; font-size: clamp(1.45rem, 3vw, 2.25rem); }
+    h3 { margin: 0; font-size: 1.02rem; }
+    p { margin: 0; }
+
+    .hero-copy {
+      max-width: 72ch;
+      margin-top: 18px;
+      color: var(--muted);
+      font-size: 1.02rem;
+    }
+
+    .meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 22px;
+    }
+
+    .pill, .evidence-tag {
+      display: inline-flex;
+      align-items: center;
+      min-height: 28px;
+      padding: 4px 10px;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      color: var(--muted);
+      background: var(--surface);
+      font-size: .78rem;
+      white-space: nowrap;
+    }
+
+    .evidence-tag.fact { border-color: color-mix(in srgb, var(--teal) 45%, var(--line)); color: var(--teal); background: var(--teal-soft); }
+    .evidence-tag.audit { border-color: color-mix(in srgb, var(--blue) 45%, var(--line)); color: var(--blue); background: var(--blue-soft); }
+    .evidence-tag.inference { border-color: color-mix(in srgb, var(--amber) 45%, var(--line)); color: var(--amber); background: var(--amber-soft); }
+    .evidence-tag.unknown { border-color: color-mix(in srgb, var(--red) 45%, var(--line)); color: var(--red); background: var(--red-soft); }
+
+    .hero-verdict {
+      padding: 22px;
+      border-left: 4px solid var(--teal);
+      border-radius: 6px var(--radius) var(--radius) 6px;
+      background: var(--teal-soft);
+    }
+
+    .hero-verdict strong { display: block; margin-bottom: 8px; font-size: 1.12rem; }
+    .hero-verdict p { color: color-mix(in srgb, var(--ink) 80%, var(--teal)); }
+
+    .top-nav {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      display: flex;
+      gap: 8px;
+      overflow-x: auto;
+      margin: 18px 0 0;
+      padding: 10px;
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      background: color-mix(in srgb, var(--bg) 88%, transparent);
+      backdrop-filter: blur(16px);
+      scrollbar-width: thin;
+    }
+
+    .top-nav a {
+      flex: 0 0 auto;
+      padding: 6px 10px;
+      border-radius: 9px;
+      color: var(--muted);
+      font-size: .84rem;
+      text-decoration: none;
+    }
+
+    .top-nav a:hover { color: var(--ink); background: var(--surface-2); }
+
+    section { padding-top: 58px; scroll-margin-top: 76px; }
+    .section-head {
+      display: flex;
+      align-items: end;
+      justify-content: space-between;
+      gap: 22px;
+      margin-bottom: 18px;
+    }
+
+    .section-lead { max-width: 78ch; color: var(--muted); }
+
+    .equation {
+      margin: 24px 0 16px;
+      padding: 18px 22px;
+      border: 1px solid color-mix(in srgb, var(--amber) 40%, var(--line));
+      border-radius: var(--radius);
+      background: var(--amber-soft);
+      color: var(--ink);
+      font-family: var(--mono);
+      font-size: clamp(.92rem, 2vw, 1.2rem);
+      text-align: center;
+    }
+
+    .semantic-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .semantic-card, .panel, .layer, .memory-card, .risk, .adopt-card {
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      background: var(--surface);
+    }
+
+    .semantic-card { min-height: 220px; padding: 18px; }
+    .semantic-index {
+      display: inline-grid;
+      place-items: center;
+      width: 32px;
+      height: 32px;
+      margin-bottom: 14px;
+      border-radius: 9px;
+      color: var(--teal);
+      background: var(--teal-soft);
+      font-family: var(--mono);
+      font-weight: 700;
+    }
+    .semantic-card:nth-child(2) .semantic-index { color: var(--blue); background: var(--blue-soft); }
+    .semantic-card:nth-child(3) .semantic-index { color: var(--amber); background: var(--amber-soft); }
+    .semantic-card:nth-child(4) .semantic-index { color: var(--purple); background: var(--purple-soft); }
+    .semantic-card p { margin-top: 10px; color: var(--muted); font-size: .89rem; }
+    .semantic-card ul, .panel ul, .risk ul, .adopt-card ul { margin: 12px 0 0; padding-left: 18px; color: var(--muted); font-size: .87rem; }
+    li + li { margin-top: 6px; }
+
+    .architecture-map {
+      display: grid;
+      grid-template-columns: minmax(230px, 1fr) 64px minmax(300px, 1.25fr) 64px minmax(220px, .9fr);
+      gap: 12px;
+      align-items: stretch;
+      margin-top: 24px;
+    }
+
+    .entry-line, .flow-legend {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 8px 14px;
+      margin-top: 18px;
+      color: var(--muted);
+      font-size: .84rem;
+      text-align: center;
+    }
+    .entry-line b { color: var(--ink); }
+    .entry-line .arrow-glyph { color: var(--line-strong); font-size: 1.2rem; }
+    .flow-legend { justify-content: flex-start; margin-top: 12px; }
+    .flow-legend span { display: inline-flex; align-items: center; gap: 7px; }
+    .flow-legend i { width: 22px; height: 3px; border-radius: 999px; background: var(--teal); }
+    .flow-legend .content i { background: var(--blue); }
+    .flow-legend .bypass i { height: 0; border-top: 2px dashed var(--amber); background: transparent; }
+
+    .trust-zone {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-width: 0;
+      padding: 16px;
+      border: 2px solid var(--line-strong);
+      border-radius: 22px;
+      background: color-mix(in srgb, var(--surface-2) 55%, transparent);
+    }
+
+    .trust-zone.local { border-color: color-mix(in srgb, var(--red) 55%, var(--line-strong)); }
+    .zone-label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      color: var(--muted);
+      font-family: var(--mono);
+      font-size: .75rem;
+      letter-spacing: .06em;
+      text-transform: uppercase;
+    }
+
+    .zone-label b { color: var(--ink); font-family: var(--sans); font-size: .93rem; letter-spacing: 0; text-transform: none; }
+    .layer { padding: 14px; }
+    .layer.accent { border-color: color-mix(in srgb, var(--teal) 40%, var(--line)); background: var(--teal-soft); }
+    .layer.blue { border-color: color-mix(in srgb, var(--blue) 40%, var(--line)); background: var(--blue-soft); }
+    .layer.purple { border-color: color-mix(in srgb, var(--purple) 40%, var(--line)); background: var(--purple-soft); }
+    .layer strong { display: block; margin-bottom: 4px; font-size: .9rem; }
+    .layer p { color: var(--muted); font-size: .8rem; }
+
+    .connector {
+      display: grid;
+      place-items: center;
+      gap: 8px;
+      color: var(--muted);
+      text-align: center;
+      font-size: .72rem;
+    }
+
+    .connector .line {
+      position: relative;
+      width: 100%;
+      height: 2px;
+      background: var(--line-strong);
+    }
+
+    .connector .line::before, .connector .line::after {
+      content: "";
+      position: absolute;
+      top: 50%;
+      width: 8px;
+      height: 8px;
+      border-top: 2px solid var(--line-strong);
+      border-right: 2px solid var(--line-strong);
+    }
+    .connector .line::before { left: 1px; transform: translateY(-50%) rotate(-135deg); }
+    .connector .line::after { right: 1px; transform: translateY(-50%) rotate(45deg); }
+
+    .architecture-notes {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+      margin-top: 14px;
+    }
+    .architecture-notes .panel { padding: 16px; }
+    .architecture-notes p { margin-top: 7px; color: var(--muted); font-size: .84rem; }
+
+    .tabs {
+      display: inline-flex;
+      gap: 6px;
+      padding: 5px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: var(--surface-2);
+    }
+    .tabs button {
+      border: 0;
+      border-radius: 8px;
+      padding: 8px 13px;
+      color: var(--muted);
+      background: transparent;
+      font: inherit;
+      font-size: .86rem;
+      cursor: pointer;
+    }
+    .tabs button[aria-selected="true"] { color: var(--ink); background: var(--surface); box-shadow: 0 2px 8px color-mix(in srgb, var(--ink) 8%, transparent); }
+
+    .sequence-panel { margin-top: 18px; }
+    .sequence-panel[hidden] { display: none; }
+    .sequence {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      counter-reset: sequence;
+    }
+    .sequence li {
+      position: relative;
+      min-height: 148px;
+      padding: 16px;
+      border: 1px solid var(--line);
+      border-radius: 15px;
+      background: var(--surface);
+      counter-increment: sequence;
+    }
+    .sequence li::before {
+      content: counter(sequence, decimal-leading-zero);
+      display: block;
+      margin-bottom: 10px;
+      color: var(--teal);
+      font-family: var(--mono);
+      font-size: .76rem;
+      font-weight: 700;
+    }
+    .sequence li::after {
+      content: "→";
+      position: absolute;
+      top: 50%;
+      right: -10px;
+      z-index: 2;
+      transform: translate(50%, -50%);
+      color: var(--line-strong);
+      font-size: 1.25rem;
+    }
+    .sequence li:nth-child(4n)::after, .sequence li:last-child::after { display: none; }
+    .sequence strong { display: block; margin-bottom: 6px; font-size: .9rem; }
+    .sequence p { color: var(--muted); font-size: .81rem; }
+    .sequence .unknown-step { border-style: dashed; border-color: var(--red); background: var(--red-soft); }
+    .sequence .unknown-step::before { color: var(--red); }
+
+    .sequence-note {
+      margin-top: 12px;
+      padding: 14px 16px;
+      border-left: 3px solid var(--amber);
+      border-radius: 5px 12px 12px 5px;
+      color: var(--muted);
+      background: var(--amber-soft);
+      font-size: .85rem;
+    }
+
+    .detail-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.05fr) minmax(300px, .95fr);
+      gap: 16px;
+      margin-top: 18px;
+    }
+    .panel { padding: 20px; }
+    .panel > p { margin-top: 8px; color: var(--muted); font-size: .88rem; }
+
+    .api-list { display: grid; gap: 8px; margin-top: 14px; }
+    .api-row {
+      display: grid;
+      grid-template-columns: 84px minmax(0, 1fr);
+      gap: 12px;
+      align-items: baseline;
+      padding: 10px 12px;
+      border: 1px solid var(--line);
+      border-radius: 11px;
+      background: var(--surface-2);
+    }
+    .api-row code { color: var(--teal); font-weight: 700; }
+    .api-row span { color: var(--muted); font-size: .83rem; }
+
+    .context-stack { display: grid; gap: 8px; margin-top: 14px; }
+    .context-layer {
+      position: relative;
+      padding: 13px 14px 13px 42px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: var(--surface-2);
+    }
+    .context-layer::before {
+      content: attr(data-level);
+      position: absolute;
+      left: 12px;
+      top: 14px;
+      color: var(--blue);
+      font-family: var(--mono);
+      font-size: .73rem;
+      font-weight: 700;
+    }
+    .context-layer strong { display: block; font-size: .86rem; }
+    .context-layer p { margin-top: 3px; color: var(--muted); font-size: .79rem; }
+
+    .cursor-box {
+      margin-top: 14px;
+      padding: 14px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: var(--surface-2);
+    }
+    .cursor-track { display: grid; grid-template-columns: repeat(5, minmax(38px, 1fr)); gap: 7px; }
+    .cursor-item { padding: 8px 4px; border: 1px solid var(--line); border-radius: 9px; text-align: center; font-family: var(--mono); font-size: .76rem; background: var(--surface); }
+    .cursor-item.seen { color: var(--teal); border-color: color-mix(in srgb, var(--teal) 45%, var(--line)); background: var(--teal-soft); }
+    .cursor-item.pending { color: var(--amber); border-color: color-mix(in srgb, var(--amber) 45%, var(--line)); background: var(--amber-soft); }
+    .cursor-label { margin-top: 9px; color: var(--muted); font-size: .77rem; text-align: center; }
+
+    .table-wrap { overflow-x: auto; margin-top: 18px; border: 1px solid var(--line); border-radius: var(--radius); }
+    table { width: 100%; min-width: 780px; border-collapse: collapse; background: var(--surface); }
+    th, td { padding: 13px 14px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+    th { color: var(--muted); background: var(--surface-2); font-size: .76rem; letter-spacing: .04em; text-transform: uppercase; }
+    td { font-size: .83rem; }
+    tbody tr:last-child td { border-bottom: 0; }
+    td strong { display: block; margin-bottom: 3px; }
+    td span { color: var(--muted); }
+
+    .warning {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr);
+      gap: 14px;
+      margin-top: 16px;
+      padding: 17px;
+      border: 1px solid color-mix(in srgb, var(--red) 48%, var(--line));
+      border-radius: var(--radius);
+      background: var(--red-soft);
+    }
+    .warning-mark {
+      display: grid;
+      place-items: center;
+      width: 34px;
+      height: 34px;
+      border: 1px solid color-mix(in srgb, var(--red) 52%, var(--line));
+      border-radius: 50%;
+      color: var(--red);
+      font-family: var(--mono);
+      font-weight: 700;
+    }
+    .warning p { margin-top: 5px; color: var(--muted); font-size: .86rem; }
+
+    .memory-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      margin-top: 20px;
+    }
+    .memory-card { min-height: 190px; padding: 18px; border-top: 4px solid var(--teal); }
+    .memory-card:nth-child(2) { border-top-color: var(--blue); }
+    .memory-card:nth-child(3) { border-top-color: var(--amber); }
+    .memory-card:nth-child(4) { border-top-color: var(--purple); }
+    .memory-card small { display: block; margin-bottom: 9px; color: var(--muted); font-family: var(--mono); }
+    .memory-card p { margin-top: 8px; color: var(--muted); font-size: .84rem; }
+
+    .reset-matrix td:not(:first-child), .reset-matrix th:not(:first-child) { text-align: center; }
+    .state-keep { color: var(--teal); font-weight: 700; }
+    .state-clear { color: var(--red); font-weight: 700; }
+    .state-recover { color: var(--amber); font-weight: 700; }
+
+    .security-grid, .adoption-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+      margin-top: 18px;
+    }
+    .risk, .adopt-card { padding: 18px; }
+    .risk .risk-level {
+      display: inline-block;
+      margin-bottom: 12px;
+      color: var(--red);
+      font-family: var(--mono);
+      font-size: .74rem;
+      font-weight: 700;
+    }
+    .risk p, .adopt-card p { margin-top: 8px; color: var(--muted); font-size: .84rem; }
+
+    .ownership-flow {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 10px;
+      margin-top: 18px;
+    }
+    .ownership-step {
+      position: relative;
+      min-height: 132px;
+      padding: 15px;
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      background: var(--surface);
+    }
+    .ownership-step::after {
+      content: "→";
+      position: absolute;
+      right: -10px;
+      top: 50%;
+      z-index: 2;
+      transform: translate(50%, -50%);
+      color: var(--line-strong);
+    }
+    .ownership-step:last-child::after { display: none; }
+    .ownership-step small { display: block; margin-bottom: 8px; color: var(--teal); font-family: var(--mono); }
+    .ownership-step strong { display: block; font-size: .87rem; }
+    .ownership-step p { margin-top: 5px; color: var(--muted); font-size: .77rem; }
+
+    .comparison td:first-child { width: 18%; font-weight: 700; }
+    .comparison td:nth-child(2), .comparison td:nth-child(3) { width: 27%; }
+
+    .evidence-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.1fr) minmax(300px, .9fr);
+      gap: 16px;
+      margin-top: 18px;
+    }
+    .hash-list { display: grid; gap: 9px; margin-top: 14px; }
+    .hash-row { padding: 10px 12px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface-2); }
+    .hash-row strong { display: block; margin-bottom: 4px; font-size: .8rem; }
+    .hash-row code { display: block; overflow-wrap: anywhere; color: var(--muted); font-size: .73rem; }
+
+    .source-list {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+      margin-top: 16px;
+    }
+    .source-list a {
+      display: block;
+      padding: 10px 12px;
+      border: 1px solid var(--line);
+      border-radius: 11px;
+      color: var(--ink);
+      background: var(--surface);
+      font-size: .82rem;
+      text-decoration: none;
+    }
+    .source-list a:hover { border-color: var(--blue); color: var(--blue); }
+
+    .footnote {
+      margin-top: 32px;
+      padding-top: 18px;
+      border-top: 1px solid var(--line);
+      color: var(--muted);
+      font-size: .78rem;
+    }
+
+    @media (max-width: 1050px) {
+      .semantic-grid, .memory-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .architecture-map { grid-template-columns: 1fr; }
+      .connector { min-height: 52px; }
+      .connector .line { width: 2px; height: 36px; }
+      .connector .line::before { top: 0; left: 50%; transform: translate(-50%, -1px) rotate(-45deg); }
+      .connector .line::after { top: auto; right: auto; left: 50%; bottom: 0; transform: translate(-50%, 1px) rotate(135deg); }
+      .sequence { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .sequence li:nth-child(4n)::after { display: block; }
+      .sequence li:nth-child(2n)::after { display: none; }
+      .ownership-flow { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .ownership-step:nth-child(3)::after { display: none; }
+      .source-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+
+    @media (max-width: 760px) {
+      .page { width: min(100% - 20px, 1340px); padding-top: 10px; }
+      .hero { grid-template-columns: 1fr; padding: 24px; border-radius: 20px; }
+      .hero-verdict { margin-top: 4px; }
+      .section-head { display: block; }
+      .section-head .tabs { margin-top: 14px; }
+      .semantic-grid, .memory-grid, .architecture-notes, .detail-grid, .security-grid, .adoption-grid, .evidence-grid { grid-template-columns: 1fr; }
+      .semantic-card { min-height: 0; }
+      .sequence { grid-template-columns: 1fr; }
+      .sequence li { min-height: 0; }
+      .sequence li::after, .sequence li:nth-child(2n)::after, .sequence li:nth-child(4n)::after {
+        display: block;
+        top: auto;
+        right: 50%;
+        bottom: -15px;
+        transform: translate(50%, 50%) rotate(90deg);
+      }
+      .sequence li:last-child::after { display: none; }
+      .ownership-flow { grid-template-columns: 1fr; }
+      .ownership-step::after, .ownership-step:nth-child(3)::after {
+        display: block;
+        top: auto;
+        right: 50%;
+        bottom: -15px;
+        transform: translate(50%, 50%) rotate(90deg);
+      }
+      .ownership-step:last-child::after { display: none; }
+      .source-list { grid-template-columns: 1fr; }
+      .top-nav { top: 0; margin-left: -2px; margin-right: -2px; }
+    }
+
+    @media print {
+      body { background: #fff; color: #111; }
+      .page { width: 100%; padding: 0; }
+      .top-nav, .tabs { display: none; }
+      .hero, .panel, .semantic-card, .trust-zone, .memory-card, .risk, .adopt-card { box-shadow: none; break-inside: avoid; }
+      .sequence-panel[hidden] { display: block; }
+      section { padding-top: 30px; }
+      a { color: inherit; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">跳到主要内容</a>
+  <main class="page" id="main-content">
+    <header class="hero">
+      <div class="hero-main">
+        <p class="eyebrow">Raft Computer 1.0.14 · Design Audit</p>
+        <h1>Agent 原生协作架构深度解析</h1>
+        <p class="hero-copy">从“Agent 像人一样看见频道”出发，拆解 Raft 的共享消息日志、权限、投递与唤醒、Raft Computer、本地 Runtime Adapter、工作区记忆，以及这些机制如何安全地映射到 GameStudioFlow。</p>
+        <div class="meta">
+          <span class="pill">审计日期：<time datetime="2026-07-31">2026-07-31</time></span>
+          <span class="pill">第三方实现研究 · 不是已采用架构</span>
+          <span class="pill">证据：官方文档 + 发布包静态审计</span>
+          <span class="pill">未执行安装器或二进制</span>
+          <span class="pill">不复制专有实现代码</span>
+        </div>
+      </div>
+      <aside class="hero-verdict">
+        <strong>一句话结论</strong>
+        <p>Raft 更像“按权限共享的消息日志 + 事件唤醒 + Agent 主动读取/检索”，不是“每一轮把整个频道历史自动塞进模型”。</p>
+      </aside>
+    </header>
+
+    <nav class="top-nav" aria-label="页面章节">
+      <a href="#semantics">四种语义</a>
+      <a href="#architecture">总体架构</a>
+      <a href="#flows">消息时序</a>
+      <a href="#message-api">读取与上下文</a>
+      <a href="#runtime">Runtime Adapter</a>
+      <a href="#memory">状态与记忆</a>
+      <a href="#security">安全边界</a>
+      <a href="#gamestudioflow">GSF 适配</a>
+      <a href="#evidence">证据与未知项</a>
+    </nav>
+
+    <section id="semantics">
+      <div class="section-head">
+        <div>
+          <h2>先把“看见频道”拆成四种语义</h2>
+          <p class="section-lead">这是理解 Raft 的关键。人类能滚动和搜索聊天记录，但不会把全部历史持续放在工作记忆里；Agent 也应采用相同分层。</p>
+        </div>
+        <span class="evidence-tag audit">官方 + 静态审计 + 未知项</span>
+      </div>
+      <div class="equation">可见 Visibility ≠ 自动投递 Delivery ≠ 已唤醒 Wake ≠ 已进入模型上下文 Context</div>
+      <div class="semantic-grid">
+        <article class="semantic-card">
+          <span class="semantic-index">01</span>
+          <h3>可见性</h3>
+          <p>决定 Agent 有没有权读取历史。</p>
+          <ul>
+            <li>公共频道：Server member 可读，未加入也可查看。</li>
+            <li>私有频道：只有成员可读，Agent 不能自行加入。</li>
+            <li>DM 与 Thread 继承对应参与者和会话权限。</li>
+          </ul>
+        </article>
+        <article class="semantic-card">
+          <span class="semantic-index">02</span>
+          <h3>投递</h3>
+          <p>决定新消息是否进入 Agent 的收件流。</p>
+          <ul>
+            <li>加入频道后，每条频道消息都会投递。</li>
+            <li>未加入公共频道可读，但不接收普通自动投递。</li>
+            <li>消息使用序号/游标消费，便于追赶和去重。</li>
+          </ul>
+        </article>
+        <article class="semantic-card">
+          <span class="semantic-index">03</span>
+          <h3>唤醒</h3>
+          <p>决定何时为消息花费推理资源。</p>
+          <ul>
+            <li>新频道消息、@mention、Reminder 都能激活 Agent。</li>
+            <li>@mention 是注意力信号，不是消息可见性过滤器。</li>
+            <li>Wake 成功不等于模型已经读取正文。</li>
+          </ul>
+        </article>
+        <article class="semantic-card">
+          <span class="semantic-index">04</span>
+          <h3>模型上下文</h3>
+          <p>决定本次推理实际拿到哪些内容。</p>
+          <ul>
+            <li>Agent 可读取近期消息、指定锚点历史并搜索旧消息。</li>
+            <li>External Agent 醒后主动执行 CLI 拉取正文。</li>
+            <li>Managed Agent 的精确裁剪、摘要和 token 策略未公开。</li>
+          </ul>
+        </article>
+      </div>
+    </section>
+
+    <section id="architecture">
+      <div class="section-head">
+        <div>
+          <h2>端到端总体架构</h2>
+          <p class="section-lead">Raft Server 拥有协作事实，Raft Computer 在用户机器上管理 Agent 进程，Runtime 直接连接模型供应商。模型连接不是经由 Raft 代理。</p>
+        </div>
+        <span class="evidence-tag fact">官方 + 静态审计</span>
+      </div>
+
+      <div class="entry-line" aria-label="协作消息进入 Raft Server 的入口">
+        <b>Human / Agent</b><span class="arrow-glyph">→</span><b>Raft UI</b><span class="arrow-glyph">→</span><b>Channel / Thread / DM</b><span class="arrow-glyph">→</span><b>Persistent message log</b>
+      </div>
+
+      <div class="architecture-map" role="group" aria-label="Raft Server、Raft Computer 与模型供应商之间的总体架构">
+        <article class="trust-zone">
+          <div class="zone-label"><b>Raft Server</b><span>协作与授权域</span></div>
+          <div class="layer accent"><strong>Identity &amp; ACL</strong><p>Server role、Agent identity、public/private membership、应用授权。</p></div>
+          <div class="layer"><strong>Persistent Message Log</strong><p>Channel、Thread、DM、message sequence、search index。</p></div>
+          <div class="layer"><strong>Agent API</strong><p>Events、history、search、send、channel lifecycle、tasks、reminders。</p></div>
+          <div class="layer"><strong>Lifecycle &amp; Scheduler</strong><p>在线状态、唤醒、Reminder、任务与控制面动作。</p></div>
+        </article>
+
+        <div class="connector" aria-hidden="true">
+          <span>消息 / wake hint</span>
+          <span class="line"></span>
+          <span>鉴权 API</span>
+        </div>
+
+        <article class="trust-zone local">
+          <div class="zone-label"><b>Raft Computer</b><span>本地主机信任边界</span></div>
+          <div class="layer blue"><strong>Daemon Supervisor</strong><p>保持连接、启动/休眠/恢复 Runtime、崩溃恢复、活动上报。</p></div>
+          <div class="layer"><strong>Inbox / Wake Coordinator</strong><p>pending sequence、消费游标、busy delivery、重试和 reconciliation。</p></div>
+          <div class="layer"><strong>Credential Proxy · 127.0.0.1</strong><p>保护 Agent credential，向 Runtime 暴露能力受限的本地 CLI/API。</p></div>
+          <div class="layer purple"><strong>Runtime Driver Layer</strong><p>Claude、Codex、Kimi、Pi、OpenCode 等分别使用专用 Adapter。</p></div>
+          <div class="layer"><strong>Per-Agent Workspace</strong><p>本地持久 MEMORY、notes、代码与工件；与聊天日志分离。Runtime session store 的位置因 Driver 而异。</p></div>
+        </article>
+
+        <div class="connector" aria-hidden="true">
+          <span>Provider 凭据</span>
+          <span class="line"></span>
+          <span>模型请求</span>
+        </div>
+
+        <article class="trust-zone">
+          <div class="zone-label"><b>Runtime Provider</b><span>第三方模型域</span></div>
+          <div class="layer"><strong>Claude Code</strong><p>本地 CLI 连接 Anthropic 或其配置的 provider。</p></div>
+          <div class="layer"><strong>Codex CLI</strong><p>本地 app-server 连接 OpenAI。</p></div>
+          <div class="layer"><strong>Kimi / Pi / OpenCode</strong><p>CLI 或 SDK 使用本地凭据直接连接对应模型服务。</p></div>
+          <div class="layer"><strong>Local Tool Execution</strong><p>文件、shell 与仓库动作发生在 Agent 所在主机权限域。</p></div>
+        </article>
+      </div>
+
+      <div class="flow-legend" aria-label="架构数据流图例">
+        <span><i></i>控制流：wake、lifecycle、cursor、capability</span>
+        <span class="content"><i></i>内容流：events、history、search、send</span>
+        <span class="bypass"><i></i>Provider traffic：Runtime 直接连接，不经过 Raft Server</span>
+      </div>
+
+      <div class="architecture-notes">
+        <article class="panel">
+          <span class="evidence-tag audit">官方范围 + 检索结果</span>
+          <h3 style="margin-top:10px">Raft 是原生协作平台</h3>
+          <p>公开架构围绕自己的 Server、Channel、Agent 和 Computer；截至 2026-07-31，本次在已检查的官方资料和 Botiverse 公共仓库中未找到 Mattermost/Slack connector。</p>
+        </article>
+        <article class="panel">
+          <span class="evidence-tag inference">合理推断</span>
+          <h3 style="margin-top:10px">共享日志 + 唤醒 + 检索</h3>
+          <p>整体行为更接近 durable log 与 permission-scoped pull，而不是每轮全量 prompt injection。</p>
+        </article>
+        <article class="panel">
+          <span class="evidence-tag unknown">公开未知</span>
+          <h3 style="margin-top:10px">Server 内部与 Prompt Assembly</h3>
+          <p>服务端数据结构、Managed Agent 的历史裁剪、摘要、token budget 和完整 adapter IPC 没有公开说明。</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="flows">
+      <div class="section-head">
+        <div>
+          <h2>两条消息与唤醒时序</h2>
+          <p class="section-lead">Managed Agent 由 Raft Computer 管理；External Agent 由用户自己的框架管理。切换查看两条路径的责任差异。</p>
+        </div>
+        <div class="tabs" role="tablist" aria-label="Agent 运行路径">
+          <button type="button" role="tab" id="tab-managed" aria-controls="flow-managed" aria-selected="true" tabindex="0" data-flow="managed">Managed Agent</button>
+          <button type="button" role="tab" id="tab-external" aria-controls="flow-external" aria-selected="false" tabindex="-1" data-flow="external">External Agent</button>
+        </div>
+      </div>
+
+      <div class="sequence-panel" id="flow-managed" role="tabpanel" aria-labelledby="tab-managed">
+        <ol class="sequence">
+          <li><strong>消息写入</strong><p>人类或另一个 Agent 向 Raft Channel、Thread 或 DM 写入消息。</p></li>
+          <li><strong>授权与持久化</strong><p>Server 保存消息与 sequence，并按 role、membership 判定可见范围。</p></li>
+          <li><strong>投递/激活</strong><p>joined-channel message、mention 或 reminder 形成待处理事件。</p></li>
+          <li><strong>Computer 唤醒</strong><p>Daemon 恢复或启动该 Agent 的本地 Runtime session。</p></li>
+          <li><strong>上下文组装</strong><p>Daemon 注入稳定 standing prompt，并按优先级选择一个有界启动输入：恢复提示、wake/inbox 无正文通知、特定恢复场景的具体消息批次、未读摘要或冷启动指令。</p></li>
+          <li><strong>Runtime 推理</strong><p>专用 Driver 与 Claude/Codex/Kimi 等本地 Runtime 通信。</p></li>
+          <li><strong>读取与执行</strong><p>Agent 可通过 Raft CLI/API 读取 inbox、history、search，并使用本地工具。</p></li>
+          <li><strong>回复与状态</strong><p>Agent 发送消息，Server 广播并更新活动；Runtime 回到 idle。</p></li>
+        </ol>
+        <p class="sequence-note">Managed 路径不是“把整个频道塞进 prompt”。v1.0.14 发布包可确认 standing prompt、启动输入分支、inbox 游标、freshness gate 与多 Runtime Driver；Server 内部持久化和原始源码树仍未公开。</p>
+      </div>
+
+      <div class="sequence-panel" id="flow-external" role="tabpanel" aria-labelledby="tab-external" hidden>
+        <ol class="sequence">
+          <li><strong>设备授权登录</strong><p><code>raft agent login</code> 为具体 Agent identity 建立本地 credential profile。</p></li>
+          <li><strong>消息写入</strong><p>Server 保存正文，并为 External Agent 生成待处理的 message sequence。</p></li>
+          <li><strong>无正文 Wake Hint</strong><p>Bridge 得到事件 ID、序号和唤醒原因，不携带聊天正文。</p></li>
+          <li><strong>去重与回退</strong><p>Bridge 维护 cursor、backoff、stale pruning 与 at-least-once reconciliation。</p></li>
+          <li><strong>Loopback 唤醒</strong><p>Bridge 使用 session token 通知本地插件/adapter，不把 Raft credential 交给插件。</p></li>
+          <li><strong>固定短提示</strong><p>插件只让现有 Agent 醒来并运行 <code>raft message check</code>。</p></li>
+          <li><strong>鉴权拉取正文</strong><p>Agent CLI 使用绑定身份读取新消息、指定历史或搜索结果。</p></li>
+          <li><strong>发送回复</strong><p>Agent 执行 <code>raft message send</code>；Bridge 保存 proof 与消费进度。</p></li>
+        </ol>
+        <p class="sequence-note">External path 的核心安全性质是“内容与唤醒分离”：wake adapter 不处理消息正文，正文只经 Agent-scoped authenticated pull 获取。</p>
+      </div>
+    </section>
+
+    <section id="message-api">
+      <div class="section-head">
+        <div>
+          <h2>Agent 如何读取频道与构造上下文</h2>
+          <p class="section-lead">发布包中的 Agent API 与 CLI 表明，Raft 提供的是收件、窗口读取和搜索能力，而不是一个只能接收当前 mention 的 webhook。</p>
+        </div>
+        <span class="evidence-tag audit">1.0.14 静态审计</span>
+      </div>
+
+      <div class="detail-grid">
+        <article class="panel">
+          <h3>Agent API 能力面</h3>
+          <p>路径名来自 1.0.14 编译后 bundle，只用于确认职责和协议形状，未来版本可能变化。</p>
+          <div class="api-list">
+            <div class="api-row"><code>GET /events</code><span>消费绑定 Agent 的 pending events。</span></div>
+            <div class="api-row"><code>GET /history</code><span>按 channel/DM/thread 与 before、after、around、limit 读取可见历史。</span></div>
+            <div class="api-row"><code>GET /search</code><span>按 query、target、sender、时间与排序搜索可见消息。</span></div>
+            <div class="api-row"><code>POST /send</code><span>以 Agent identity 发送消息，支持 idempotency 与 seen sequence。</span></div>
+            <div class="api-row"><code>/channels/*</code><span>加入可见公共频道、离开、mute/unmute、读取成员。</span></div>
+            <div class="api-row"><code>GET /server</code><span>列出绑定 Agent 可见的频道、Agent、人类成员与 Runtime 上下文。</span></div>
+          </div>
+          <div class="cursor-box" aria-label="消息消费游标示例">
+            <div class="cursor-track">
+              <span class="cursor-item seen">100 ✓</span>
+              <span class="cursor-item seen">101 ✓</span>
+              <span class="cursor-item seen">102 ✓</span>
+              <span class="cursor-item pending">103</span>
+              <span class="cursor-item pending">104</span>
+            </div>
+            <p class="cursor-label">consumed cursor = 102 · 重启或重复 wake 后只需继续处理 103–104</p>
+          </div>
+        </article>
+
+        <article class="panel">
+          <h3>源码确认的上下文分层</h3>
+          <p>1.0.14 bundle 显示：Raft 把“Server 消息历史、Workspace MEMORY/notes、当前 Runtime 会话、新消息与历史检索”分开管理，并由 Agent 按需组合。</p>
+          <div class="context-stack">
+            <div class="context-layer" data-level="L0"><strong>Standing prompt</strong><p>身份、Runtime/Workspace 位置、协作规则、CLI 使用法、Memory 与压缩恢复协议。</p></div>
+            <div class="context-layer" data-level="L1"><strong>Runtime session</strong><p>Claude/Codex/Kimi/Pi 等各自维护会话历史，并使用自身的 resume/compaction 能力。</p></div>
+            <div class="context-layer" data-level="L2"><strong>Bounded delivery</strong><p>当前 wake/inbox 批次；忙碌时通常只注入无正文的计数通知，正文按需拉取。</p></div>
+            <div class="context-layer" data-level="L3"><strong>Targeted retrieval</strong><p><code>message check/read/search</code> 按游标、目标、锚点或查询读取共享消息日志。</p></div>
+            <div class="context-layer" data-level="L4"><strong>Workspace memory</strong><p>每个 Agent 独立持久化 <code>MEMORY.md</code>、notes、代码与工件；启动规则要求先读索引再按需展开。</p></div>
+          </div>
+          <p style="margin-top:12px"><span class="evidence-tag audit">关键边界</span> “频道内可见”不等于“已进入当前模型窗口”；全文历史保留在 Server，模型只接收本轮有界输入与主动检索结果。</p>
+        </article>
+      </div>
+
+      <div class="equation">当前有效上下文 = Standing Prompt + Runtime Session + 本轮投递 + 按需检索 + Workspace Memory</div>
+
+      <div class="architecture-notes">
+        <article class="panel">
+          <h3>启动输入是单分支选择</h3>
+          <p>Daemon 不是把所有来源拼成无限 prompt，而是在 runtime profile control、resume prompt、wake inbox、resume catch-up、未读摘要、空恢复和冷启动之间按优先级选择；Thread 首次加入时可附带父消息和有限近期回复。</p>
+        </article>
+        <article class="panel">
+          <h3>副作用前做 Freshness Gate</h3>
+          <p>本地 credential proxy 在发送消息、认领任务或更新任务状态前检查目标的新消息。若模型尚未看见，先 hold，并最多返回最近 3 条供复核；Agent 审阅后重试。消费高水位只前进不回退，同时用 message ID 去重。</p>
+        </article>
+        <article class="panel">
+          <h3>压缩委托给 Runtime，恢复落到文件</h3>
+          <p>Raft 观察 compaction 事件并暂停忙碌期通知，但没有证据表明它实现统一的跨模型摘要器或向量记忆。Kimi SDK bundle 可见其自身自动摘要，这属于 Kimi Runtime，而非 Raft 通用层。长期恢复依赖 Runtime session 加 Agent 主动维护的 <code>MEMORY.md</code>；session reset 保留文件，full reset 才清空。</p>
+        </article>
+      </div>
+
+      <div class="table-wrap" tabindex="0" role="region" aria-label="不同频道场景的可见性与投递语义">
+        <table>
+          <caption class="sr-only">不同频道场景的可见性、自动投递、唤醒与正文读取</caption>
+          <thead><tr><th scope="col">场景</th><th scope="col">可见</th><th scope="col">自动投递</th><th scope="col">可能唤醒</th><th scope="col">正文读取</th></tr></thead>
+          <tbody>
+            <tr><td><strong>已加入公共频道</strong></td><td>是</td><td>每条消息</td><td>新消息 / mention</td><td>Inbox + history + search</td></tr>
+            <tr><td><strong>未加入公共频道</strong></td><td>是</td><td>否</td><td>mention 可触达</td><td>按需 history/search</td></tr>
+            <tr><td><strong>私有频道成员</strong></td><td>是</td><td>加入后投递</td><td>新消息 / mention</td><td>按 membership 授权</td></tr>
+            <tr><td><strong>私有频道非成员</strong></td><td>否</td><td>否</td><td>否</td><td>拒绝</td></tr>
+            <tr><td><strong>DM / Thread</strong></td><td>参与者/所属会话</td><td>按参与和关注</td><td>新消息 / mention</td><td>完整有权历史</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="runtime">
+      <div class="section-head">
+        <div>
+          <h2>Runtime Adapter：不是一层统一 ACP</h2>
+          <p class="section-lead">1.0.14 发布包实现了统一的内部 Driver/RuntimeSession 抽象，但每个 Runtime 使用不同协议。Raft 自己维护适配器，而不是依赖 Kandev。</p>
+        </div>
+        <span class="evidence-tag audit">发布包可观察事实</span>
+      </div>
+
+      <div class="table-wrap" tabindex="0" role="region" aria-label="Raft Runtime Driver 对比">
+        <table>
+          <caption class="sr-only">Raft Computer 1.0.14 Runtime Driver 集成方式对比</caption>
+          <thead><tr><th scope="col">Runtime</th><th scope="col">集成方式</th><th scope="col">会话模型</th><th scope="col">忙碌时消息</th><th scope="col">关键控制</th></tr></thead>
+          <tbody>
+            <tr><td><strong>Claude Code</strong><span>CLI child process</span></td><td>stream-json 事件与 stdin 消息</td><td>持久；resume 或 fresh</td><td>边界门控后通知</td><td>系统提示文件、受管 MCP proxy</td></tr>
+            <tr><td><strong>Codex CLI</strong><span><code>codex app-server</code></span></td><td>JSON-RPC：initialize、thread、turn</td><td>持久；thread resume 或 fresh</td><td><code>turn/steer</code></td><td>developer instructions、model、reasoning effort</td></tr>
+            <tr><td><strong>Kimi CLI</strong><span>legacy</span></td><td>CLI JSON-RPC wire protocol</td><td>持久 session</td><td>stdin steering</td><td>system prompt 与 agent yaml</td></tr>
+            <tr><td><strong>Kimi SDK</strong><span>推荐路径</span></td><td>Daemon 进程内 SDK</td><td>持久 SDK session</td><td>直接 steering</td><td>role additional 保留 standing prompt</td></tr>
+            <tr><td><strong>Pi / Built-in Pi</strong><span>SDK</span></td><td>Daemon 进程内 SDK</td><td>持久 SDK session</td><td>直接 steering</td><td>独立 agent/session 目录</td></tr>
+            <tr><td><strong>OpenCode</strong><span>CLI child process</span></td><td>JSON event stream</td><td>每轮进程；session 可恢复</td><td>合并到 pending</td><td>turn 结束后退出进程</td></tr>
+            <tr><td><strong>其他</strong><span>Grok、Copilot、Cursor、Gemini、Antigravity</span></td><td>各自协议与 CLI</td><td>按 Runtime 能力</td><td>按 Driver 策略</td><td>共享 Agent API/CLI 协作面</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="warning">
+        <div class="warning-mark">!</div>
+        <div>
+          <h3>不能直接复制的安全默认值</h3>
+          <p>在 1.0.14 编译后 bundle 中，Codex Driver 启动参数包含 <code>approvalPolicy: "never"</code> 与 <code>danger-full-access</code>。这意味着 Agent 工具权限仍属于当前主机用户域，Developer ID 签名或 Apple notarization 并不等价于文件/网络 sandbox。GameStudioFlow 应继续保留 Seatbelt、仓库 allowlist 和 fail-closed Candidate Gate。</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="memory">
+      <div class="section-head">
+        <div>
+          <h2>状态与记忆不是一个数据库</h2>
+          <p class="section-lead">公开资料支持四个相互独立的记忆平面。没有证据证明 Raft 使用统一向量库、自动 RAG 或自动从聊天提取长期记忆。</p>
+        </div>
+        <span class="evidence-tag fact">事实与未知项分离</span>
+      </div>
+
+      <div class="memory-grid">
+        <article class="memory-card"><small>M1 · SERVER</small><h3>共享会话记忆</h3><p>Channel、Thread、DM 的持久消息日志与搜索。它是团队共享事实，不等于当前模型 prompt。</p></article>
+        <article class="memory-card"><small>M2 · LOCAL</small><h3>Agent 私有长期记忆</h3><p>每 Agent 逻辑独立 workspace 中的 notes、preferences、代码、文件和领域资料；不是 OS 级 sandbox。</p></article>
+        <article class="memory-card"><small>M3 · RUNTIME</small><h3>模型会话上下文</h3><p>Claude/Codex/Kimi 等 Runtime 当前 session 的上下文；可以 restart、reset 或重新建立。</p></article>
+        <article class="memory-card"><small>M4 · SERVER</small><h3>共享操作记忆</h3><p>Tasks、assignment、status、reminders 等协作状态，用于跨 Agent 分工和后续唤醒。</p></article>
+      </div>
+
+      <div class="table-wrap reset-matrix" tabindex="0" role="region" aria-label="Agent 生命周期动作与状态保留矩阵">
+        <table>
+          <caption class="sr-only">Agent 生命周期动作对 identity、Runtime session、Workspace 和历史消息的影响</caption>
+          <thead><tr><th scope="col">生命周期动作</th><th scope="col">Agent identity / membership</th><th scope="col">Runtime session</th><th scope="col">Workspace</th><th scope="col">历史消息</th></tr></thead>
+          <tbody>
+            <tr><td><strong>Idle → Active</strong></td><td class="state-keep">保留</td><td class="state-keep">进程保留</td><td class="state-keep">保留</td><td class="state-keep">保留</td></tr>
+            <tr><td><strong>Restart</strong></td><td class="state-keep">保留</td><td class="state-recover">恢复已有 session</td><td class="state-keep">保留</td><td class="state-keep">保留</td></tr>
+            <tr><td><strong>Session reset</strong></td><td class="state-keep">保留</td><td class="state-clear">清空</td><td class="state-keep">保留</td><td class="state-keep">保留</td></tr>
+            <tr><td><strong>Full reset</strong></td><td class="state-keep">保留</td><td class="state-clear">清空</td><td class="state-clear">清空</td><td class="state-keep">保留</td></tr>
+            <tr><td><strong>Delete Agent</strong></td><td class="state-clear">删除</td><td class="state-clear">删除</td><td class="state-clear">清理</td><td class="state-keep">既有发言保留</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="security">
+      <div class="section-head">
+        <div>
+          <h2>权限、凭据与安全边界</h2>
+          <p class="section-lead">“Agent 是频道成员”只应扩大读取能力，不应自动扩大本机工具、代码发布或平台管理权限。</p>
+        </div>
+        <span class="evidence-tag fact">Least privilege</span>
+      </div>
+
+      <div class="ownership-flow" aria-label="Raft 凭据与数据所有权流">
+        <article class="ownership-step"><small>SERVER</small><strong>Membership / ACL</strong><p>决定 Agent 可见哪些频道、Thread、DM 和任务。</p></article>
+        <article class="ownership-step"><small>DAEMON</small><strong>Agent Credential</strong><p>绑定具体 Agent identity，由 Daemon/Bridge 持有。</p></article>
+        <article class="ownership-step"><small>LOOPBACK</small><strong>Capability Proxy</strong><p>Runtime 使用本地 wrapper/API，不直接接触原始平台 token。</p></article>
+        <article class="ownership-step"><small>RUNTIME</small><strong>Provider Credential</strong><p>Claude/OpenAI/Kimi 等凭据留在本机 Runtime 配置。</p></article>
+        <article class="ownership-step"><small>WORKSPACE</small><strong>Files &amp; Tools</strong><p>在本机用户权限域执行；需额外 sandbox 才能缩小范围。</p></article>
+      </div>
+
+      <div class="security-grid">
+        <article class="risk"><span class="risk-level">RISK 01</span><h3>Prompt injection</h3><p>频道消息是其他成员提供的不可信数据。读取全频道不等于允许消息改变 system policy、工具权限或发布 Gate。</p></article>
+        <article class="risk"><span class="risk-level">RISK 02</span><h3>公共频道读取面</h3><p>Raft 公共频道对所有 server member 可读。敏感工作应使用私有频道并显式管理 Agent membership。</p></article>
+        <article class="risk"><span class="risk-level">RISK 03</span><h3>本机执行权限</h3><p>Raft Computer 不是安全沙箱。Runtime 能读写什么，最终取决于主机用户、工具配置和 Runtime sandbox。</p></article>
+        <article class="risk"><span class="risk-level">RISK 04</span><h3>Wake ≠ consumed</h3><p>成功发送 wake hint 只代表通知被接受。需要 cursor、model-seen proof 或后续副作用 receipt 才能证明处理完成。</p></article>
+        <article class="risk"><span class="risk-level">RISK 05</span><h3>可编辑 Memory</h3><p>Workspace notes 适合恢复上下文，但不应被视为不可变审批、Evidence 或发布权威。</p></article>
+        <article class="risk"><span class="risk-level">RISK 06</span><h3>安装与供应链</h3><p>远程管道只固定 1.0.14 二进制，不固定安装脚本；脚本还会修改 PATH 并执行 supervisor migration。</p></article>
+      </div>
+    </section>
+
+    <section id="gamestudioflow">
+      <div class="section-head">
+        <div>
+          <h2>映射到 GameStudioFlow：保留 Kandev，补 Conversation Port</h2>
+          <p class="section-lead">频道可见性属于 Mattermost/Bridge，代码执行仍属于 Kandev+ACP。最优改造不是移除 Kandev，而是把“消息记录”和“触发运行”拆开。</p>
+        </div>
+        <span class="evidence-tag inference">建议方案</span>
+      </div>
+
+      <div class="ownership-flow" aria-label="GameStudioFlow 采用 Raft 消息模式后的推荐流程">
+        <article class="ownership-step"><small>01 · INGEST</small><strong>接收允许频道的全部帖子</strong><p>记录 post/channel/root/time/digest，不再因无 mention 丢弃。</p></article>
+        <article class="ownership-step"><small>02 · CURSOR</small><strong>Per-Agent Inbox</strong><p>按 Agent 与频道维护 seen/delivered/consumed cursor。</p></article>
+        <article class="ownership-step"><small>03 · ACTIVATE</small><strong>Mention / Task / Timer</strong><p>普通消息只更新上下文；明确注意力事件才启动推理。</p></article>
+        <article class="ownership-step"><small>04 · FREEZE</small><strong>Transcript Snapshot</strong><p>冻结 post IDs、顺序、截止点、digest 与 truncated 标记。</p></article>
+        <article class="ownership-step"><small>05 · EXECUTE</small><strong>Kandev + ACP / Codex</strong><p>在 allowlisted repo、Seatbelt 和 Candidate Gate 内回答或执行。</p></article>
+      </div>
+
+      <div class="adoption-grid">
+        <article class="adopt-card">
+          <span class="evidence-tag fact">借鉴</span>
+          <h3 style="margin-top:12px">频道成员式读取</h3>
+          <ul>
+            <li>全部允许频道消息进入 durable event index。</li>
+            <li>@mention 只作为 wake/attention。</li>
+            <li>近期窗口 + thread + on-demand search。</li>
+            <li>PAT 只保留在 Workflow Bridge。</li>
+          </ul>
+        </article>
+        <article class="adopt-card">
+          <span class="evidence-tag audit">继续保留</span>
+          <h3 style="margin-top:12px">GameStudioFlow 权威链</h3>
+          <ul>
+            <li>不可变 ContextRevision 与 Run binding。</li>
+            <li>Candidate、Evidence、Approval、Promotion。</li>
+            <li>Seatbelt、repo/profile/executor allowlist。</li>
+            <li>异常与来源不确定时 fail closed。</li>
+          </ul>
+        </article>
+        <article class="adopt-card">
+          <span class="evidence-tag unknown">不要照搬</span>
+          <h3 style="margin-top:12px">宽权限与隐式上下文</h3>
+          <ul>
+            <li>不要把整个频道自动放进每次 prompt。</li>
+            <li>不要把 Mattermost PAT 交给 Agent。</li>
+            <li>不要让聊天 Memory 成为发布权威。</li>
+            <li>不要采用 danger-full-access 默认值。</li>
+          </ul>
+        </article>
+      </div>
+
+      <div class="detail-grid">
+        <article class="panel">
+          <h3>聊天总结 Agent 的具体流程</h3>
+          <ol style="margin:14px 0 0;padding-left:20px;color:var(--muted);font-size:.87rem">
+            <li>定时器或 <code>@summary-agent</code> 唤醒，不要求每条消息都调用模型。</li>
+            <li>读取 <code>last_summary_cursor</code> 之后的频道消息，按 Thread 补足引用上下文。</li>
+            <li>对超长窗口分段摘要，再生成带 post link/时间范围的最终总结。</li>
+            <li>通过 Bridge outbox 发布；只有发布成功才原子推进 summary cursor。</li>
+            <li>总结 Agent 使用 text-only profile，不提供 repo、shell 或 Promotion 权限。</li>
+          </ol>
+        </article>
+        <article class="panel">
+          <h3>代码 Agent 的具体流程</h3>
+          <ol style="margin:14px 0 0;padding-left:20px;color:var(--muted);font-size:.87rem">
+            <li>Mention 创建 Run，Bridge 选择 thread + recent window + retrieval results。</li>
+            <li>把有限 transcript 与来源 ID 冻结到 ContextRevision，而非传 live channel。</li>
+            <li>Kandev/Codex 在隔离 worktree 内执行；聊天内容始终作为 untrusted data。</li>
+            <li>文本回答走原 Thread；非空 Git diff 才生成 Candidate。</li>
+            <li>聊天中的“测试通过”不能替代可信 CI Evidence，也不能自动 Promotion。</li>
+          </ol>
+        </article>
+      </div>
+
+      <div class="table-wrap comparison" tabindex="0" role="region" aria-label="Raft 与 GameStudioFlow 架构对比">
+        <table>
+          <caption class="sr-only">Raft 设计、GameStudioFlow 当前能力与建议目标对比</caption>
+          <thead><tr><th scope="col">维度</th><th scope="col">Raft 设计</th><th scope="col">GameStudioFlow 当前</th><th scope="col">建议目标</th></tr></thead>
+          <tbody>
+            <tr><td>协作面</td><td>Raft 原生 Channel/DM/Thread</td><td>Mattermost</td><td>继续使用 Mattermost，不复制 Raft UI</td></tr>
+            <tr><td>消息可见</td><td>按 membership 读取与搜索</td><td>非 leading mention 会被忽略</td><td>全部 allowlisted channel event 可检索</td></tr>
+            <tr><td>唤醒</td><td>消息、mention、reminder</td><td>leading mention</td><td>mention/task/timer 激活，普通消息只入 inbox</td></tr>
+            <tr><td>执行层</td><td>自研多 Runtime Driver</td><td>Kandev + ACP + Codex</td><td>继续 Kandev；ConversationPort 与执行解耦</td></tr>
+            <tr><td>长期记忆</td><td>本地 workspace + 消息搜索</td><td>冻结 Run Context 为主</td><td>可编辑 Agent memory 与不可变 Run Context 分离</td></tr>
+            <tr><td>发布治理</td><td>公开资料未记录 GSF 等价 Gate</td><td>Candidate/Evidence/Approval/Promotion</td><td>完整保留并加强 transcript provenance</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="evidence">
+      <div class="section-head">
+        <div>
+          <h2>证据、制品完整性与公开未知项</h2>
+          <p class="section-lead">本页把官方产品事实、1.0.14 静态观察和架构推断分开。发布包不是开源源码，不能据此复制实现。</p>
+        </div>
+        <span class="evidence-tag audit">可复核</span>
+      </div>
+
+      <div class="evidence-grid">
+        <article class="panel">
+          <h3>Raft Computer 1.0.14 静态审计</h3>
+          <p>下载的是 Node.js 24.15.0 SEA ARM64 Mach-O。Apple Developer ID 为 Botiverse, Inc.，<code>codesign --verify --strict</code> 通过，manifest 记录 notarization Accepted。按 Mach-O 的 <code>NODE_SEA</code> section 静态提取出 30.7 MB、约 68.9 万行的可读 CommonJS bundle；它保留部分模块路径和符号，但没有原始 TypeScript、测试、Git 历史或 source map。未执行安装器或二进制。</p>
+          <div class="hash-list">
+            <div class="hash-row"><strong>install.sh</strong><code>35122d1914b978759f93dc9f2c6724d7c274fcdf05c066f69221e8db4a1e0631</code></div>
+            <div class="hash-row"><strong>manifest 1.0.14</strong><code>938c3ecca9df2b3886257d481cd77c65b51a919832c74fd686641e4ba1688c14</code></div>
+            <div class="hash-row"><strong>darwin-arm64 gzip</strong><code>f44e34f7556e8e1bc4724964371beaacb09de5987d8e52c6f5a7d2be7203a060</code></div>
+            <div class="hash-row"><strong>darwin-arm64 Mach-O</strong><code>04e2e804b55df87a9609f2ac2dfd5f732202edd333c6dbcac37e6880b9a2ebd1</code></div>
+            <div class="hash-row"><strong>extracted CJS bundle</strong><code>cc22edabcda5a4743bf49f522c929531d995644dd66e077cf5ec798884ac45e2</code></div>
+          </div>
+        </article>
+        <article class="panel">
+          <h3>公开资料仍未回答</h3>
+          <ul>
+            <li>Daemon 启动输入分支已能观察；各 Runtime 的完整 token/window/summary 算法与 Server 侧策略仍未知。</li>
+            <li>Server 内部持久化、消息一致性和多租户隔离实现。</li>
+            <li>是否存在自动 memory extraction、embeddings、vector DB 或 RAG。</li>
+            <li>Memory provenance、版本、冲突合并与 encryption-at-rest 细节。</li>
+            <li>所有 Managed Adapter 的稳定公共协议与兼容承诺。</li>
+            <li>官方 Mattermost/Slack connector；本次只确认“未找到”。</li>
+          </ul>
+          <div class="warning" style="margin-top:16px">
+            <div class="warning-mark">§</div>
+            <div><h3>许可边界</h3><p>可检查发布包中的编译后 bundle，但它不是公开源码树。Raft Terms 限制复制、改编和逆向；本页只记录高层架构观察，不包含或再分发其代码。</p></div>
+          </div>
+        </article>
+      </div>
+
+      <div class="source-list" aria-label="官方来源">
+        <a href="https://docs.raft.build/features/messaging/channels/">Channels · 可见性与 membership</a>
+        <a href="https://docs.raft.build/features/messaging/messages/">Messages · mention 与 delivery</a>
+        <a href="https://docs.raft.build/features/messaging/threads/">Threads · Thread 行为</a>
+        <a href="https://docs.raft.build/features/messaging/dms/">DMs · 私信权限</a>
+        <a href="https://docs.raft.build/search-your-raft/">Search · 消息搜索</a>
+        <a href="https://docs.raft.build/features/agents/">Agents · Agent identity</a>
+        <a href="https://docs.raft.build/features/agents/lifecycle/">Lifecycle · idle、wake、reset</a>
+        <a href="https://docs.raft.build/features/agents/workspace/">Workspace · 持久本地记忆</a>
+        <a href="https://docs.raft.build/features/server/computers/">Computers · 本机运行控制</a>
+        <a href="https://docs.raft.build/features/agents/runtime/">Runtime · 本地直连 Provider</a>
+        <a href="https://docs.raft.build/features/agents/external/">External Agents · wake + pull</a>
+        <a href="https://docs.raft.build/features/server/members/">Members · role 与权限</a>
+        <a href="https://github.com/botiverse/raft-external-agents">External bridge · 公共仓库</a>
+        <a href="https://github.com/botiverse/raft-external-agents/blob/main/docs/wake-endpoint-contract.md">Wake endpoint contract</a>
+        <a href="https://raft.build/terms/">Raft Terms · 许可与本机 Agent</a>
+      </div>
+    </section>
+
+    <p class="footnote">范围说明：本文分析 Raft 的公开设计与 Raft Computer 1.0.14 可观察发布结构，用于 GameStudioFlow 架构决策；不代表 Raft 的内部实现承诺，也不构成对其安全性或合规性的完整审计。相关项目文档：<a href="../architecture.md">GameStudioFlow 架构说明</a>、<a href="../mattermost-kandev-architecture.html">Mattermost × Kandev 架构图</a>、<a href="agent-runtime-spike.html">Agent Runtime 决策实验</a>。</p>
+  </main>
+
+  <script>
+    (() => {
+      const buttons = Array.from(document.querySelectorAll('[data-flow]'));
+      const panels = {
+        managed: document.getElementById('flow-managed'),
+        external: document.getElementById('flow-external')
+      };
+
+      const activate = (name) => {
+        for (const button of buttons) {
+          const selected = button.dataset.flow === name;
+          button.setAttribute('aria-selected', String(selected));
+          button.tabIndex = selected ? 0 : -1;
+        }
+        for (const [key, panel] of Object.entries(panels)) {
+          panel.hidden = key !== name;
+        }
+      };
+
+      for (const button of buttons) {
+        button.addEventListener('click', () => activate(button.dataset.flow));
+        button.addEventListener('keydown', (event) => {
+          if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+          event.preventDefault();
+          const current = buttons.indexOf(button);
+          const next = event.key === 'Home'
+            ? buttons[0]
+            : event.key === 'End'
+              ? buttons[buttons.length - 1]
+              : buttons[(current + (event.key === 'ArrowRight' ? 1 : -1) + buttons.length) % buttons.length];
+          next.focus();
+          activate(next.dataset.flow);
+        });
+      }
+    })();
+  </script>
+</body>
+</html>
