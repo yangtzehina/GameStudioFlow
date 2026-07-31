@@ -58,11 +58,25 @@ export DOCKER_HOST_GATEWAY="$(
 )"
 export KANDEV_HOME_DIR="$AGENT_WORKSPACE_ROOT/kandev-home"
 export KANDEV_FEATURES_AUTH=true
-export KANDEV_AUTH_JWTSECRET=replace-with-a-stable-random-secret
+export KANDEV_SERVER_PORT=38429
+export KANDEV_AGENT_STANDALONE_PORT=39429
 export KANDEV_SERVER_HOST="127.0.0.1,$DOCKER_HOST_GATEWAY"
+export AGENTCTL_LISTEN_HOST=127.0.0.1
+: "${KANDEV_AUTH_JWTSECRET:?load a stable value from the host secret store}"
 umask 0027
-"$HOME/src/kandev/apps/backend/bin/kandev" start --port 38429
+"$HOME/src/kandev/apps/backend/bin/kandev" __backend \
+  -port "$KANDEV_SERVER_PORT"
 ```
+
+At the audited commit, the `start` launcher's supervisor manifest uses a fixed
+environment allowlist. It forwards the home and port variables above but does
+not forward `KANDEV_AUTH_JWTSECRET` (or the auth feature and bind-host
+overrides) to a restarted backend. A backend restarted through that manifest
+can therefore use a new development secret or a broader bind than the operator
+intended. For authenticated private validation, run `__backend` from the same
+fixed binary under an operator-owned service/terminal that explicitly supplies
+the environment shown above. Do not put the JWT secret in a command argument,
+checked-in file, shell history, or log.
 
 Use the loopback UI to complete initial admin setup and create a dedicated PAT
 for Bridge. Configure the host firewall to accept port `38429` only from
@@ -99,9 +113,35 @@ install -d -m 0750 \
 Install only Kandev's required `mise` and `pkgconf` prerequisites, check out the
 same audited commit shown above, and build it with `mise exec -- make build`.
 Do not run a broad bootstrap that installs unrelated software or rewrites shell
-startup files. Start Kandev natively with auth, a stable JWT secret,
-`KANDEV_HOME_DIR`, and loopback port `38429`; the Bridge container reaches it as
-`http://host.docker.internal:38429`.
+startup files. Because the pinned `start` supervisor does not preserve the full
+auth environment, launch the exact built binary in `__backend` mode:
+
+```bash
+export KANDEV_CHECKOUT="$HOME/src/kandev"
+test "$(git -C "$KANDEV_CHECKOUT" rev-parse HEAD)" = \
+  5b2cd5954566fddf3ae1136f9a8ec2d12bc81324
+: "${KANDEV_HOME_DIR:?set the dedicated Kandev home created above}"
+export KANDEV_FEATURES_AUTH=true
+export KANDEV_SERVER_HOST=127.0.0.1
+export KANDEV_SERVER_PORT=38429
+export KANDEV_AGENT_STANDALONE_PORT=39429
+export AGENTCTL_LISTEN_HOST=127.0.0.1
+: "${KANDEV_AUTH_JWTSECRET:?load a stable value from the Mac secret store}"
+umask 0027
+"$KANDEV_CHECKOUT/apps/backend/bin/kandev" __backend \
+  -port "$KANDEV_SERVER_PORT"
+```
+
+Keep the JWT value outside the repository and `deploy/.env`; Bridge does not
+need it. `AGENTCTL_LISTEN_HOST` is also required: at the pinned Kandev commit,
+authenticated agentctl control and instance servers otherwise default to all
+interfaces, while some internal MCP transport routes intentionally omit Bearer
+authentication. The loopback override covers both the control port and the
+dynamic instance range without changing Kandev source. The Bridge container
+reaches the main Kandev loopback listener through
+`http://host.docker.internal:38429`. If that route does not work on the selected
+Docker Desktop networking mode, stop the validation rather than changing the
+bind to `0.0.0.0`.
 
 Keep a local, uncommitted Compose override such as:
 
@@ -112,8 +152,57 @@ services:
 ```
 
 The checked-in Compose already binds Mattermost and Bridge to `127.0.0.1` and
-uses identical, read-only absolute-path mounts. Put the four path values above,
-including `KANDEV_SHARED_GID=20`, in the ignored `deploy/.env`.
+uses identical, read-only absolute-path mounts. Put the three Compose path
+values above plus `KANDEV_SHARED_GID=20` in the ignored `deploy/.env`.
+
+After Kandev is ready and before starting or restarting Bridge, verify that the
+configured opaque PAT still authenticates and that its matching server-side
+record is not expired. This check consumes the token from the environment,
+matches only its non-secret eight-character display prefix, and never prints
+the raw token or API response:
+
+```bash
+(
+  set -o pipefail
+  : "${KANDEV_URL:?set the private Kandev URL}"
+  : "${KANDEV_TOKEN:?load the dedicated Bridge PAT from deploy/.env or a secret store}"
+  KANDEV_PAT_DISPLAY_PREFIX="${KANDEV_TOKEN#kandev_pat_}"
+  KANDEV_PAT_DISPLAY_PREFIX="${KANDEV_PAT_DISPLAY_PREFIX%%_*}"
+  export KANDEV_PAT_DISPLAY_PREFIX
+  curl --fail --silent --show-error \
+    --header "Authorization: Bearer $KANDEV_TOKEN" \
+    "${KANDEV_URL%/}/api/v1/auth/tokens" |
+    node -e '
+      let body = "";
+      process.stdin.setEncoding("utf8");
+      process.stdin.on("data", chunk => { body += chunk; });
+      process.stdin.on("end", () => {
+        const records = JSON.parse(body).tokens;
+        const record = records.find(
+          item => item.prefix === process.env.KANDEV_PAT_DISPLAY_PREFIX,
+        );
+        const safetyWindowMs = 5 * 60 * 1000;
+        const expiryMs = record?.expires_at
+          ? Date.parse(record.expires_at)
+          : undefined;
+        if (
+          !record ||
+          (expiryMs !== undefined &&
+            (!Number.isFinite(expiryMs) ||
+              expiryMs <= Date.now() + safetyWindowMs))
+        ) {
+          console.error("Configured Kandev PAT is missing, expired, or near expiry");
+          process.exit(1);
+        }
+      });
+    '
+)
+```
+
+If the check fails, mint a replacement PAT in the authenticated Kandev UI and
+replace only the ignored local `KANDEV_TOKEN` value before bringing Bridge up.
+Never paste either the PAT or JWT secret into documentation, chat, command
+output, or committed configuration.
 
 ## Start the collaboration stack
 
@@ -295,6 +384,18 @@ rejects every persisted built-in `*_kandev` invocation, including the pinned
 backend's real `tool_execute` title/content shape; ambiguous empty shell records
 also fail closed. Detection is still after invocation and therefore cannot
 undo a mutation that already happened.
+
+The pinned Kandev writes the provider's `session/new` defaults before its
+requested ACP model/config updates finish. Bridge therefore treats the
+post-start `agent_profile_snapshot.model` as a mutable UI projection, not as
+execution provenance. A fresh M1 launch remains in readiness until the
+write-once provider baseline exists and `runtime_config`, `acp_model_state`,
+the model/mode selectors, and `session_mode` agree with the audited Codex
+profile in two consecutive reads. The normalized attestation is pinned to the
+Run and rechecked during reconciliation, candidate sealing, and Promotion
+freshness. A transition that never converges fails closed and produces no
+Output.
+
 After Kandev's asynchronous `session.stop` ACK, the Bridge waits until
 `task.session.status` reports `is_agent_running=false`. The pinned Kandev may
 report that value before asynchronous runtime teardown has fully completed, and
@@ -313,7 +414,9 @@ the same absolute paths, never the rest of Kandev home, Agent credentials, or
 unrelated repositories. Keep auto-approve and full access disabled. The
 audited Kandev source currently
 starts `@agentclientprotocol/codex-acp` through unversioned `npx`; treat the
-missing runtime version/digest attestation as a production blocker.
+missing ACP package version and executable digest attestation as a production
+blocker. The semantic live model/mode attestation above does not prove those
+artifact bytes.
 
 The validated Apple Silicon Mac topology uses Docker Desktop for Mattermost/
 PostgreSQL/Bridge and native Kandev/Codex. The checked-in Compose already binds

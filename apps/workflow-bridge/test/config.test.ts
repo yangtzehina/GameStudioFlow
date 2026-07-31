@@ -11,7 +11,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
 
-import { loadConfig, loadM1SliceConfig } from "../src/config.ts";
+import { loadConfig } from "../src/config.ts";
+import { loadKandevSliceConfig as loadM1SliceConfig } from "../src/integrations/kandev/config.ts";
 
 const EXISTING_WORKSPACE_ROOT = realpathSync.native(process.cwd());
 const BRIDGE_CONTROL_ROOT = mkdtempSync(

@@ -6,7 +6,7 @@ import test from "node:test";
 import {
   MattermostClient,
   parseMattermostPostedEvent,
-} from "../src/mattermost/client.ts";
+} from "../src/features/mattermost/client.ts";
 
 const POST = {
   id: "p".repeat(26),

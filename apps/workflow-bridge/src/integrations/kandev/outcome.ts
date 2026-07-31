@@ -13,7 +13,7 @@ const TOOL_MESSAGE_TYPES = new Set<KandevMessage["type"]>([
   "tool_execute",
 ]);
 
-export type M1AgentOutcome =
+export type KandevAgentOutcome =
   | {
     readonly kind: "answer";
     readonly messageId: string;
@@ -47,8 +47,8 @@ function blocksPriorText(message: KandevMessage): boolean {
  */
 export function extractFinalAgentOutcome(
   messages: readonly KandevMessage[],
-): M1AgentOutcome {
-  let answer: Extract<M1AgentOutcome, { readonly kind: "answer" }> | undefined;
+): KandevAgentOutcome {
+  let answer: Extract<KandevAgentOutcome, { readonly kind: "answer" }> | undefined;
   const messageIds = new Set<string>();
 
   for (const message of messages) {

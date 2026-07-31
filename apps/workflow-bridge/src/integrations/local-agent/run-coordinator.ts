@@ -39,13 +39,18 @@ import {
   type RuntimeAgentTextMessage,
 } from "@gamestudioflow/agent-runtime";
 
-import { ContentAddressedArtifactStore } from "../artifact-store.js";
+import type {
+  AgentRunExecutionPort,
+  AgentRunOutcome,
+  WaitForAgentRunOutcomeOptions,
+} from "../../application/agent-runs/contracts.js";
+import { ContentAddressedArtifactStore } from "../../application/agent-runs/artifact-store.js";
 import {
   HostGitWorktreeInspector,
   type LocalWorktreeSnapshot,
-  type M1WorkspaceBoundary,
-  type M1WorktreeInspector,
-} from "./m1-run-coordinator.js";
+  type AgentWorktreeInspector,
+} from "../../application/agent-runs/git-worktree.js";
+import type { AgentWorkspaceBoundary } from "../../application/agent-runs/workspace-boundary.js";
 
 export const LOCAL_AGENT_ADAPTER_ID = "local-agent-sim";
 const FULL_GIT_OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -163,22 +168,9 @@ export interface LaunchedLocalAgentRun {
   readonly runtimeAttestationDigest: Sha256Digest;
 }
 
-export interface WaitForLocalAgentOutcomeOptions {
-  readonly timeoutMs: number;
-  readonly pollIntervalMs?: number;
-}
-
-export type LocalAgentRunOutcome =
-  | { readonly kind: "candidate"; readonly output: OutputEnvelope }
-  | {
-      readonly kind: "agent_response";
-      readonly output: OutputEnvelope;
-      readonly text: string;
-    };
-
 export interface LocalAgentRunCoordinatorOptions {
-  readonly workspaceBoundary: M1WorkspaceBoundary;
-  readonly worktreeInspector?: M1WorktreeInspector;
+  readonly workspaceBoundary: AgentWorkspaceBoundary;
+  readonly worktreeInspector?: AgentWorktreeInspector;
   readonly now?: () => number;
   readonly sleep?: (delayMs: number) => Promise<void>;
 }
@@ -583,7 +575,7 @@ function outcomeFingerprint(
   return sha256Digest(outcomeFingerprintPreimage(snapshot, changes, local));
 }
 
-function outcomeFromOutput(output: OutputEnvelope): LocalAgentRunOutcome {
+function outcomeFromOutput(output: OutputEnvelope): AgentRunOutcome {
   if (output.metadata?.outcome_kind === "agent_response") {
     const text = output.summary?.trim();
     if (text === undefined || text === "" || sha256Digest(text) !== output.resultDigest) {
@@ -718,12 +710,15 @@ function assertStartReceipt(
   }
 }
 
-export class LocalAgentRunCoordinator {
+export class LocalAgentRunCoordinator implements AgentRunExecutionPort<
+  LaunchLocalAgentRunInput,
+  LaunchedLocalAgentRun
+> {
   readonly #kernel: LocalAgentKernelPort;
   readonly #runtime: AuditedAgentRuntimePort;
   readonly #artifacts: ContentAddressedArtifactStore;
-  readonly #workspaceBoundary: M1WorkspaceBoundary;
-  readonly #worktreeInspector: M1WorktreeInspector;
+  readonly #workspaceBoundary: AgentWorkspaceBoundary;
+  readonly #worktreeInspector: AgentWorktreeInspector;
   readonly #now: () => number;
   readonly #sleep: (delayMs: number) => Promise<void>;
   readonly #stopAttemptedRuns = new Set<string>();
@@ -934,8 +929,8 @@ export class LocalAgentRunCoordinator {
 
   async waitForOutcome(
     suppliedRun: RunEnvelope,
-    options: WaitForLocalAgentOutcomeOptions,
-  ): Promise<LocalAgentRunOutcome> {
+    options: WaitForAgentRunOutcomeOptions,
+  ): Promise<AgentRunOutcome> {
     if (!Number.isSafeInteger(options.timeoutMs) || options.timeoutMs < 1) {
       throw new Error("timeoutMs must be a positive integer");
     }
@@ -1015,7 +1010,7 @@ export class LocalAgentRunCoordinator {
     prepared: PreparedView,
     snapshot: ExecutionSnapshot,
     notAfter: string | undefined,
-  ): Promise<LocalAgentRunOutcome> {
+  ): Promise<AgentRunOutcome> {
     if (
       snapshot.activeProviderCall !== undefined ||
       snapshot.activeToolCall !== undefined ||

@@ -5,7 +5,7 @@ import {
   isSafeRepositoryAlias,
   isSafeRunId,
   parseMattermostCommand,
-} from "../src/mattermost/command-parser.ts";
+} from "../src/features/mattermost/command-parser.ts";
 
 const BOT = "gamestudioflow-agent";
 

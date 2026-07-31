@@ -1,4 +1,4 @@
-import type { MattermostNaturalLanguageConfig } from "../config.js";
+import type { MattermostNaturalLanguageConfig } from "./config.js";
 import { isSafeRepositoryAlias } from "./command-parser.js";
 
 export interface NaturalLanguageRunRoute {

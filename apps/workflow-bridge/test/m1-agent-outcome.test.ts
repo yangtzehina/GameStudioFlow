@@ -3,7 +3,7 @@ import test from "node:test";
 
 import type { KandevMessage } from "@gamestudioflow/kandev-adapter";
 
-import { extractFinalAgentOutcome } from "../src/application/m1-agent-outcome.ts";
+import { extractFinalAgentOutcome } from "../src/integrations/kandev/outcome.ts";
 
 const BASE_TIME = "2026-07-30T12:00:00.000Z";
 

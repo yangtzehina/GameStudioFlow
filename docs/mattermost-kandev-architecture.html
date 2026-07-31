@@ -298,6 +298,88 @@
 
     .hold h3 { color: var(--amber); }
 
+    .source-map {
+      display: grid;
+      grid-template-columns: minmax(320px, .8fr) minmax(0, 1.2fr);
+      gap: 18px;
+    }
+
+    .source-tree {
+      margin: 0;
+      overflow-x: auto;
+      border: 1px solid rgba(41, 65, 94, .8);
+      border-radius: 14px;
+      padding: 18px;
+      background: rgba(7, 17, 31, .55);
+      color: #cce0f2;
+      font: .82rem/1.65 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      white-space: pre;
+    }
+
+    .boundary-list {
+      display: grid;
+      gap: 10px;
+    }
+
+    .boundary-card {
+      border-left: 3px solid var(--cyan);
+      border-radius: 10px;
+      padding: 11px 14px;
+      background: rgba(7, 17, 31, .42);
+    }
+
+    .boundary-card:nth-child(2) { border-color: var(--blue); }
+    .boundary-card:nth-child(3) { border-color: var(--amber); }
+    .boundary-card:nth-child(4) { border-color: var(--purple); }
+    .boundary-card strong { display: block; margin-bottom: 3px; }
+    .boundary-card span { color: var(--muted); font-size: .84rem; }
+
+    .runtime-stack {
+      display: grid;
+      gap: 12px;
+      text-align: center;
+    }
+
+    .runtime-row {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+    }
+
+    .runtime-card {
+      border: 1px solid var(--line);
+      border-radius: 15px;
+      padding: 16px;
+      background: rgba(7, 17, 31, .5);
+    }
+
+    .runtime-card strong { display: block; color: var(--text); }
+    .runtime-card small { display: block; margin-top: 6px; color: var(--muted); }
+    .runtime-card.application { border-color: rgba(86, 214, 208, .55); }
+    .runtime-card.kandev { border-color: rgba(106, 168, 255, .55); }
+    .runtime-card.strict { border-color: rgba(180, 153, 255, .55); }
+
+    .runtime-arrow {
+      color: var(--cyan);
+      font-size: .78rem;
+      font-weight: 850;
+      letter-spacing: .04em;
+    }
+
+    .assurance-note {
+      border: 1px dashed rgba(249, 183, 93, .55);
+      border-radius: 12px;
+      padding: 11px 14px;
+      color: #ffd08b;
+      font-size: .82rem;
+      text-align: left;
+    }
+
+    code {
+      color: #dce9ff;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
     footer {
       display: flex;
       justify-content: space-between;
@@ -310,7 +392,7 @@
     }
 
     @media (max-width: 980px) {
-      .decisions, .grid-2 { grid-template-columns: 1fr; }
+      .decisions, .grid-2, .source-map { grid-template-columns: 1fr; }
       .flow-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .section-head { align-items: start; flex-direction: column; gap: 5px; }
       .section-note { text-align: left; }
@@ -354,7 +436,7 @@
       .mobile-choice .mobile-card:last-child { border-color: rgba(121, 223, 167, .5); }
       .mobile-choice.outcome-choice .mobile-card:first-child { border-color: rgba(86, 214, 208, .5); }
       .mobile-choice.outcome-choice .mobile-card:last-child { border-color: rgba(249, 183, 93, .5); }
-      .flow-list { grid-template-columns: 1fr; }
+      .flow-list, .runtime-row { grid-template-columns: 1fr; }
       footer { flex-direction: column; gap: 7px; }
     }
 
@@ -388,6 +470,7 @@
       <div class="chips" aria-label="核心边界">
         <span class="chip"><strong>协作面</strong> Mattermost</span>
         <span class="chip"><strong>控制面</strong> Workflow Bridge + Kernel</span>
+        <span class="chip"><strong>应用契约</strong> neutral outcome + lifecycle</span>
         <span class="chip"><strong>执行面</strong> Kandev + Codex</span>
         <span class="chip"><strong>事实面</strong> Git + trusted CI</span>
         <span class="chip"><strong>Mac 验证</strong> native Kandev + Seatbelt</span>
@@ -669,15 +752,82 @@
       </div>
     </section>
 
-    <section class="grid-2" aria-label="实验旁路与生产边界">
+    <section class="panel" aria-labelledby="source-title">
+      <div class="section-head">
+        <h2 id="source-title">Bridge 源码目录</h2>
+        <p class="section-note">协议 transport 与业务策略分开；Bridge/package 测试各有独立 test 目录。</p>
+      </div>
+      <div class="source-map">
+        <pre class="source-tree" aria-label="Workflow Bridge source tree">apps/workflow-bridge/src/
+├─ application/agent-runs/
+│  ├─ contracts.ts
+│  ├─ context.ts
+│  ├─ artifact-store.ts
+│  ├─ workspace-boundary.ts
+│  └─ git-worktree.ts
+├─ features/mattermost/
+│  ├─ bot.ts
+│  ├─ run-service.ts
+│  └─ client · config · parsers · stores
+├─ integrations/kandev/
+│  ├─ run-coordinator.ts
+│  ├─ mattermost-backend.ts
+│  ├─ execution-supervisor.ts
+│  └─ config · readiness · prompt · outcome
+├─ integrations/local-agent/
+│  └─ run-coordinator.ts
+├─ cli/
+└─ config · index · server</pre>
+        <div class="boundary-list">
+          <div class="boundary-card">
+            <strong>application/agent-runs</strong>
+            <span>只定义中立 outcome、执行/托管 Port，以及共享 Context、CAS、workspace 与 Host Git 规则。</span>
+          </div>
+          <div class="boundary-card">
+            <strong>features/mattermost</strong>
+            <span>拥有 WebSocket ingress、命令、身份、Thread 回帖与存储；不认识 Kandev DTO。</span>
+          </div>
+          <div class="boundary-card">
+            <strong>integrations/kandev · integrations/local-agent</strong>
+            <span>各自保留真实安全状态机和保证等级，不把后端差异塞进聊天层。</span>
+          </div>
+          <div class="boundary-card">
+            <strong>packages/kandev-adapter</strong>
+            <span>只处理 HTTP/WebSocket、DTO、状态归一化和 wire 校验；不包含 Kernel、Mattermost 或 Candidate 策略。</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="grid-2" aria-label="两层 Runtime 架构与生产边界">
       <article class="panel">
-        <h3>Runtime 中立实验旁路</h3>
-        <ul class="rules">
-          <li><strong>契约：</strong><code>AuditedAgentRuntimePort</code> 定义 prepare/bind/start/read/stop、journal、ledger 与 attestation。</li>
-          <li><strong>参考实现：</strong><code>local-agent-sim</code> 使用确定性 provider、SQLite、Worker 与受限 tracked-file broker。</li>
-          <li><strong>流量边界：</strong>只从显式实验 CLI 启动，不接 Mattermost、真实 provider、OAuth 或默认真实执行流量。</li>
-          <li><strong>当前选择：</strong>Kandev + ACP 继续承载真实 Codex；实验实现只作为契约夹具和后续 adapter 验收基线。</li>
-        </ul>
+        <h3>两层 Runtime 流程</h3>
+        <div class="runtime-stack" aria-label="Application ports and backend assurance flow">
+          <div class="runtime-card">
+            <strong>Mattermost Run Service / CLI</strong>
+            <small>入口只提交冻结请求，不推断底层保证。</small>
+          </div>
+          <div class="runtime-arrow">↓ depends on</div>
+          <div class="runtime-card application">
+            <strong>应用层中立契约</strong>
+            <small><code>AgentRunOutcome</code> · <code>AgentRunExecutionPort</code> · <code>ManagedAgentRunBackendPort</code></small>
+          </div>
+          <div class="runtime-arrow">↓ backend-specific implementation</div>
+          <div class="runtime-row">
+            <div class="runtime-card kandev">
+              <strong>Kandev integration</strong>
+              <small>实现 Managed backend；承载真实 Codex/ACP 流量、provider model/mode attestation、Task/Session/turn 权威回读、Host Git 与 quiescence fence。</small>
+            </div>
+            <div class="runtime-card strict">
+              <strong>Strict Local integration</strong>
+              <small>实现 Execution Port 并包装 <code>AuditedAgentRuntimePort</code>；journal、mutation ledger、attestation 与 irreversible stop receipt。</small>
+            </div>
+          </div>
+          <div class="assurance-note">
+            统一的是调用形状和结果，不是证据强度。Kandev 不实现或模拟严格 Port；
+            Local reference runtime 也不因此自动获得真实 provider 或生产 sandbox。
+          </div>
+        </div>
       </article>
 
       <article class="panel hold">
@@ -692,19 +842,71 @@
       </article>
     </section>
 
-    <section class="grid-2" aria-label="数据流和安全规则">
+    <section class="panel" aria-labelledby="assurance-title">
+      <div class="section-head">
+        <h2 id="assurance-title">后端能力与保证等级</h2>
+        <p class="section-note">“未证明”必须保留为未证明，不能由共享接口补齐。</p>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>能力</th><th>Kandev + ACP</th><th>Strict Local Runtime</th><th>架构处理</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>真实模型执行</strong></td>
+              <td>当前默认真实 Codex 链路</td>
+              <td>确定性 provider，仅实验</td>
+              <td>由 integration 声明，应用 Port 不推导</td>
+            </tr>
+            <tr>
+              <td><strong>执行与恢复</strong></td>
+              <td>Task/Session/turn、REST 权威回读、WS hint</td>
+              <td>单 Session actor 与 SQLite journal</td>
+              <td>统一 launch/wait；Managed backend 另提供 cancel/freshness</td>
+            </tr>
+            <tr>
+              <td><strong>变更证据</strong></td>
+              <td>Kandev Diff 旁证 + Bridge Host Git 原始字节补丁</td>
+              <td>权威 mutation ledger + tracked-file broker</td>
+              <td>都可产生 outcome，但 manifest/receipt 不互相冒充</td>
+            </tr>
+            <tr>
+              <td><strong>封存</strong></td>
+              <td>单次 stop + 只读收敛 + 双稳定指纹</td>
+              <td>不可逆 stop receipt</td>
+              <td>Kandev 是 quiescence fence，不称为 irreversible close</td>
+            </tr>
+            <tr>
+              <td><strong>运行时证明</strong></td>
+              <td>prepared profile 精确校验；provider live model/mode 连续双读并绑定 digest；ACP 制品 digest 未证明</td>
+              <td>严格 attestation contract</td>
+              <td><code>AuditedAgentRuntimePort</code> 保持严格，不降级</td>
+            </tr>
+            <tr>
+              <td><strong>Promotion freshness</strong></td>
+              <td>Promotion 前重读 Session、provenance 与 seal</td>
+              <td>严格 seal receipt；尚未接 Mattermost Promotion</td>
+              <td>当前由 Kandev Managed backend 重验；Gate 仍由 Kernel 决定</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="grid-2" aria-label="Candidate 封存和安全规则">
       <article class="panel">
-        <h3>九步数据流</h3>
+        <h3>Candidate 封存链</h3>
         <ol class="flow-list">
-          <li>用户发送结构化命令，或以非空自由文本 @mention 发起统一 Agent Turn。</li>
-          <li>Bridge 验证 Bot identity，检查 user/Channel 和 repository alias allowlist。</li>
-          <li>精确命令按固定语义执行；自由文本不做问答/编码分类；post receipt 幂等。</li>
-          <li>Kernel 发布不可变 Context，并冻结 Run 与 Evidence policy。</li>
-          <li>Kandev 建立 Task、Session、唯一 turn 和隔离 worktree。</li>
-          <li>Codex 在普通 sandbox 中决定直接回答或执行仓库任务；Bridge 权威对账。</li>
-          <li>最终文本且 worktree 无修改时回 Thread 且无 Candidate；非空 Diff 才进入代码路径。</li>
-          <li>代码结果的 patch、manifest 和 seal 写入 CAS；Approval 只绑定真实 Output。</li>
-          <li>当前 Gate 因 2A 返回 HOLD；未来证据完整时可 PROMOTED，且 outbox 回帖不触碰 Git 托管。</li>
+          <li>公共层冻结 Context、Run、deadline、仓库与 Evidence policy。</li>
+          <li>Kandev backend 准备 Task/Session/worktree，验证 profile、workflow、executor 与 base commit。</li>
+          <li>启动唯一 turn；等待 ACP baseline、live model/mode 与 selector 连续两次一致后绑定 runtime attestation。REST 全量回读为权威，WebSocket 只加速轮询。</li>
+          <li>若 final text 且 worktree clean，输出 <code>agent_response</code>，不创建 Candidate。</li>
+          <li>非空变更必须同时通过 Kandev Diff 旁证与隔离 Host Git 原始字节检查。</li>
+          <li>只发送一次 <code>session.stop(force:true)</code>，不 cancel 已完成 turn，也不重复 stop。</li>
+          <li>只读等待 CANCELLED、Agent 停止、唯一 pinned turn、无后台活动和连续两次相同 Git 指纹。</li>
+          <li>patch、manifest、provenance 与 seal receipt 写入 CAS/Output；任一步不确定即输出零 Candidate。</li>
+          <li>Promotion 前重新验证 freshness；缺少可信 CI 时仍为 HOLD，且不触碰 Git 托管。</li>
         </ol>
       </article>
 
@@ -716,6 +918,7 @@
           <li><strong>入口语义：</strong>模型决定回答或执行；Bridge 只按权威文本与 Git 事实分流，不能扩大权限。</li>
           <li><strong>能力：</strong>Mattermost 与 Agents 不持有 Kandev PAT，不挂载 source/worktree。</li>
           <li><strong>重放：</strong>相同 key/不同 bytes 是冲突；超时先回读，不盲目重复创建。</li>
+          <li><strong>Runtime：</strong>turn 意图快照不能单独证明 provider 已切换模型；未收敛或 pin 后漂移均失败关闭。</li>
           <li><strong>补偿：</strong>失败回复是 dead letter；编辑不重执行；1000 条上限时拒绝推进 cursor。</li>
           <li><strong>Candidate：</strong>第二 turn、活动 Agent、Diff 截断、Git 漂移或 seal 不鲜活都会拒绝。</li>
           <li><strong>Evidence：</strong>Agent 自报结果不能满足 CI policy。</li>

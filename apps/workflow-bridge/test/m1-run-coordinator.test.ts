@@ -41,17 +41,21 @@ import type {
   StopSessionOptions,
 } from "@gamestudioflow/kandev-adapter";
 
+import { ContentAddressedArtifactStore } from "../src/application/agent-runs/artifact-store.ts";
+import {
+  HostGitWorktreeInspector,
+  type AgentWorktreeInspector as M1WorktreeInspector,
+} from "../src/application/agent-runs/git-worktree.ts";
+import {
+  HostAgentWorkspaceBoundary,
+  type AgentWorkspaceBoundary as M1WorkspaceBoundary,
+} from "../src/application/agent-runs/workspace-boundary.ts";
 import {
   AUDITED_NEUTRAL_KANDEV_CONTEXT_DIGEST,
-  HostAgentWorkspaceBoundary,
-  HostGitWorktreeInspector,
   KandevRunDeadlineExceededError,
-  M1RunCoordinator,
-  type M1WorkspaceBoundary,
-  type M1WorktreeInspector,
+  KandevRunCoordinator as M1RunCoordinator,
   type KandevCoordinatorClient,
-} from "../src/application/m1-run-coordinator.ts";
-import { ContentAddressedArtifactStore } from "../src/artifact-store.ts";
+} from "../src/integrations/kandev/run-coordinator.ts";
 
 const WORKTREE_EXECUTION = {
   executorId: "exec-worktree",
@@ -533,6 +537,77 @@ function manifest(proposalId: string): ContextManifest {
   };
 }
 
+function negotiatedRuntimeMetadata(
+  model = "gpt-5",
+  baselineModel = "provider-default-model",
+  additionallyAdvertisedModels: readonly string[] = [],
+): NonNullable<KandevSessionSnapshot["metadata"]> {
+  const selections = {
+    mode: "agent",
+    collaboration_mode: "default",
+    model,
+    reasoning_effort: "medium",
+    "fast-mode": "off",
+  };
+  const option = (
+    id: string,
+    category: string,
+    currentValue: string,
+    values: readonly string[],
+  ) => ({
+    type: "select",
+    id,
+    name: id,
+    description: `${id} test selector`,
+    current_value: currentValue,
+    category,
+    options: [...new Set(values)].map((value) => ({
+      value,
+      name: value,
+      description: `${value} test value`,
+    })),
+  });
+  return {
+    acp_config_baseline: {
+      ...selections,
+      model: baselineModel,
+    },
+    runtime_config: {
+      model,
+      mode: "agent",
+      config_options: selections,
+    },
+    acp_model_state: {
+      current_model_id: model,
+      models: [
+        ...new Set([baselineModel, model, ...additionallyAdvertisedModels]),
+      ].map((modelId) => ({
+        model_id: modelId,
+        name: modelId,
+        description: `${modelId} test model`,
+      })),
+      config_options: [
+        option("mode", "mode", "agent", ["read-only", "agent"]),
+        option(
+          "collaboration_mode",
+          "collaboration_mode",
+          "default",
+          ["default", "plan"],
+        ),
+        option("model", "model", model, [baselineModel, model]),
+        option(
+          "reasoning_effort",
+          "thought_level",
+          "medium",
+          ["low", "medium", "high"],
+        ),
+        option("fast-mode", "model_config", "off", ["off", "on"]),
+      ],
+    },
+    session_mode: "agent",
+  };
+}
+
 function runningSession(
   state: KandevSessionSnapshot["state"] = "RUNNING",
   updatedAt = "2026-07-28T12:00:01.000Z",
@@ -580,6 +655,7 @@ function runningSession(
       ? { foregroundActivity: "generating" as const }
       : {}),
     activeSubagentCount: 0,
+    metadata: negotiatedRuntimeMetadata(),
     startedAt: "2026-07-28T12:00:00.000Z",
     updatedAt,
   };
@@ -3368,9 +3444,9 @@ test("persisted launch deadline bounds a later wait and prevents output", async 
     ));
     const run = kernel.startRun("PROP-PERSISTED-DEADLINE", "codex");
     await coordinator.launch(m1LaunchInput(run, {
-      deadlineAt: new Date(Date.now() + 25).toISOString(),
+      deadlineAt: new Date(Date.now() + 300).toISOString(),
     }));
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await new Promise((resolve) => setTimeout(resolve, 300));
 
     await assert.rejects(
       () => coordinator.waitForCandidate(run, { timeoutMs: 10_000 }),
@@ -3458,9 +3534,190 @@ test("launch readiness polls through an incomplete authoritative Session and zer
     const launched = await coordinator.launch(m1LaunchInput(run));
 
     assert.equal(launched.execution.externalSessionId, "session-1");
-    assert.equal(client.getSessionCalls, 3);
+    assert.equal(client.getSessionCalls, 4);
     assert.equal(client.cancelCalls, 0);
     assert.equal(client.stopCalls, 0);
+  } finally {
+    kernel.close();
+    rmSync(directory, { force: true, recursive: true });
+  }
+});
+
+test("started readiness waits through the real ACP model convergence order", async () => {
+  const { directory, kernel, client, coordinator } = fixture();
+  try {
+    kernel.publishContext("PROP-ASYNC-MODEL", manifest("PROP-ASYNC-MODEL"));
+    const run = kernel.startRun("PROP-ASYNC-MODEL", "codex");
+    const expected = runningSession();
+    const turnBeforeNegotiation = {
+      ...expected,
+      metadata: {},
+    };
+    const providerDefault = {
+      ...expected,
+      agentProfileSnapshot: {
+        ...expected.agentProfileSnapshot,
+        model: "provider-default-model",
+      },
+      metadata: negotiatedRuntimeMetadata(
+        "provider-default-model",
+        "provider-default-model",
+        ["gpt-5"],
+      ),
+    };
+    client.sessionSnapshots = [
+      preparedSession(expected),
+      turnBeforeNegotiation,
+      providerDefault,
+      expected,
+    ];
+    client.turnSnapshots = [
+      [],
+      [runningTurn()],
+      [runningTurn()],
+      [runningTurn()],
+      [runningTurn()],
+    ];
+
+    const launched = await coordinator.launch(m1LaunchInput(run));
+
+    assert.equal(launched.execution.externalSessionId, "session-1");
+    assert.equal(client.getSessionCalls, 5);
+    assert.equal(client.cancelCalls, 0);
+    assert.equal(client.stopCalls, 0);
+  } finally {
+    kernel.close();
+    rmSync(directory, { force: true, recursive: true });
+  }
+});
+
+test("a permanent started-session model mismatch times out fail closed", async () => {
+  const { directory, kernel, client, coordinator } = fixture();
+  try {
+    kernel.publishContext(
+      "PROP-ASYNC-MODEL-TIMEOUT",
+      manifest("PROP-ASYNC-MODEL-TIMEOUT"),
+    );
+    const run = kernel.startRun("PROP-ASYNC-MODEL-TIMEOUT", "codex");
+    const expected = runningSession();
+    client.session = {
+      ...expected,
+      agentProfileSnapshot: {
+        ...expected.agentProfileSnapshot,
+        model: "provider-default-model",
+      },
+      metadata: negotiatedRuntimeMetadata(
+        "provider-default-model",
+        "provider-default-model",
+        ["gpt-5"],
+      ),
+    };
+    client.sessionSnapshots = [preparedSession(expected)];
+    client.turnSnapshots = [[]];
+
+    await assert.rejects(
+      () => coordinator.launch(m1LaunchInput(run, {
+        deadlineAt: new Date(Date.now() + 25).toISOString(),
+      })),
+      /launch readiness timed out/,
+    );
+    assert.equal(kernel.execution(run.runId).state, "FAILED");
+    assert.equal(client.cancelCalls, 1);
+    assert.equal(client.stopCalls, 1);
+    assert.equal(outputCount(directory), 0);
+  } finally {
+    kernel.close();
+    rmSync(directory, { force: true, recursive: true });
+  }
+});
+
+test("prepared readiness still rejects a non-empty model mismatch immediately", async () => {
+  const { directory, kernel, client, coordinator } = fixture();
+  try {
+    kernel.publishContext(
+      "PROP-PREPARED-MODEL-MISMATCH",
+      manifest("PROP-PREPARED-MODEL-MISMATCH"),
+    );
+    const run = kernel.startRun("PROP-PREPARED-MODEL-MISMATCH", "codex");
+    const expected = runningSession();
+    client.sessionSnapshots = [preparedSession({
+      ...expected,
+      agentProfileSnapshot: {
+        ...expected.agentProfileSnapshot,
+        model: "unexpected-prepared-model",
+      },
+    })];
+    client.turnSnapshots = [[]];
+
+    await assert.rejects(
+      () => coordinator.launch(m1LaunchInput(run)),
+      /agent profile snapshot model is unsafe or mismatched/,
+    );
+    assert.equal(client.getSessionCalls, 1);
+    assert.equal(client.cancelCalls, 1);
+    assert.equal(client.stopCalls, 1);
+    assert.equal(outputCount(directory), 0);
+  } finally {
+    kernel.close();
+    rmSync(directory, { force: true, recursive: true });
+  }
+});
+
+test("post-start profile model projection does not replace runtime attestation", async () => {
+  const { directory, kernel, client, coordinator } = fixture();
+  try {
+    kernel.publishContext(
+      "PROP-PROFILE-MODEL-PROJECTION",
+      manifest("PROP-PROFILE-MODEL-PROJECTION"),
+    );
+    const run = kernel.startRun("PROP-PROFILE-MODEL-PROJECTION", "codex");
+    await coordinator.launch(m1LaunchInput(run));
+    client.session = {
+      ...client.session,
+      agentProfileSnapshot: {
+        ...client.session.agentProfileSnapshot,
+        model: "provider-default-model",
+      },
+    };
+
+    const reconciled = await coordinator.reconcile(run.runId);
+
+    assert.equal(reconciled.state, "RUNNING");
+    assert.equal(client.cancelCalls, 0);
+    assert.equal(client.stopCalls, 0);
+    assert.equal(outputCount(directory), 0);
+  } finally {
+    kernel.close();
+    rmSync(directory, { force: true, recursive: true });
+  }
+});
+
+test("post-start provider runtime drift fails closed despite the intent snapshot", async () => {
+  const { directory, kernel, client, coordinator } = fixture();
+  try {
+    kernel.publishContext(
+      "PROP-PROVIDER-RUNTIME-DRIFT",
+      manifest("PROP-PROVIDER-RUNTIME-DRIFT"),
+    );
+    const run = kernel.startRun("PROP-PROVIDER-RUNTIME-DRIFT", "codex");
+    await coordinator.launch(m1LaunchInput(run));
+    client.session = {
+      ...client.session,
+      metadata: negotiatedRuntimeMetadata(
+        "provider-default-model",
+        "provider-default-model",
+        ["gpt-5"],
+      ),
+    };
+
+    await assert.rejects(
+      () => coordinator.reconcile(run.runId),
+      /provider runtime has not converged/,
+    );
+    assert.equal(kernel.execution(run.runId).state, "FAILED");
+    assert.equal(client.cancelCalls, 1);
+    assert.equal(client.stopCalls, 1);
+    assert.equal(outputCount(directory), 0);
   } finally {
     kernel.close();
     rmSync(directory, { force: true, recursive: true });
@@ -4032,8 +4289,14 @@ test("launch fails closed on invalid authoritative runtime snapshots", async (t)
       },
     },
     {
-      name: "selected option differs from baseline",
+      name: "duplicate turn config option",
       configure: (client) => {
+        const duplicate = {
+          id: "reasoning_effort",
+          name: "Reasoning effort",
+          value: "medium",
+          value_name: "Medium",
+        };
         client.turn = {
           ...runningTurn(),
           metadata: {
@@ -4041,28 +4304,34 @@ test("launch fails closed on invalid authoritative runtime snapshots", async (t)
               model: "gpt-5",
               mode: "agent",
               config_baseline: { reasoning_effort: "medium" },
-              config_options: [{
-                id: "reasoning_effort",
-                name: "Reasoning effort",
-                value: "high",
-                value_name: "High",
-              }],
+              config_options: [duplicate, duplicate],
             },
           },
         };
       },
     },
     {
-      name: "non-empty baseline selection is missing",
+      name: "unsupported ACP selector",
       configure: (client) => {
-        client.turn = {
-          ...runningTurn(),
+        const metadata = negotiatedRuntimeMetadata();
+        const modelState = metadata.acp_model_state as Readonly<
+          Record<string, JsonValue>
+        >;
+        const options = modelState.config_options as readonly JsonValue[];
+        client.session = {
+          ...client.session,
           metadata: {
-            runtime_config_snapshot: {
-              model: "gpt-5",
-              mode: "agent",
-              config_baseline: { reasoning_effort: "medium" },
-              config_options: [],
+            ...metadata,
+            acp_model_state: {
+              ...modelState,
+              config_options: [...options, {
+                type: "select",
+                id: "unreviewed_selector",
+                name: "Unreviewed selector",
+                current_value: "enabled",
+                category: "unknown",
+                options: [{ value: "enabled", name: "Enabled" }],
+              }],
             },
           },
         };
@@ -4103,7 +4372,7 @@ test("launch fails closed on invalid authoritative runtime snapshots", async (t)
   }
 });
 
-test("runtime baseline preserves an empty provider default", async () => {
+test("runtime attestation permits a write-once provider default model", async () => {
   const { directory, kernel, client, coordinator } = fixture();
   try {
     const proposalId = "PROP-RUNTIME-EMPTY-DEFAULT";
@@ -4115,8 +4384,13 @@ test("runtime baseline preserves an empty provider default", async () => {
         runtime_config_snapshot: {
           model: "gpt-5",
           mode: "agent",
-          config_baseline: { optional_selector: "" },
-          config_options: [],
+          config_baseline: { model: "provider-default-model" },
+          config_options: [{
+            id: "model",
+            name: "Model",
+            value: "gpt-5",
+            value_name: "GPT-5",
+          }],
         },
       },
     };
@@ -4156,7 +4430,7 @@ test("reconcile rejects a valid-but-changed runtime snapshot after pinning", asy
     };
     await assert.rejects(
       () => coordinator.reconcile(run.runId),
-      /runtime snapshot changed after launch/,
+      /runtime (?:snapshot|attestation) changed after launch/,
     );
     assert.equal(kernel.execution(run.runId).state, "FAILED");
   } finally {

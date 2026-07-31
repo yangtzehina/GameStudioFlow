@@ -5,7 +5,7 @@ import type {
   NegotiateAgentOptions,
 } from "@gamestudioflow/kandev-adapter";
 
-import { createKandevReadinessProbe } from "../src/readiness.ts";
+import { createKandevReadinessProbe } from "../src/integrations/kandev/readiness.ts";
 
 test("readiness selects the configured Codex profile when several exist", async () => {
   const calls: Array<{

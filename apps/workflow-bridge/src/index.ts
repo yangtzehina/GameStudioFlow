@@ -1,27 +1,25 @@
 import { ContextKernel } from "@gamestudioflow/context-kernel";
 import { KandevClient } from "@gamestudioflow/kandev-adapter";
 
-import { M1ExecutionSupervisor } from "./application/m1-execution-supervisor.js";
+import { ContentAddressedArtifactStore } from "./application/agent-runs/artifact-store.js";
+import { HostAgentWorkspaceBoundary } from "./application/agent-runs/workspace-boundary.js";
 import {
   createBoundedMattermostScheduler,
-  M1MattermostRuntime,
-} from "./application/m1-mattermost-runtime.js";
-import { MattermostRunService } from "./application/mattermost-run-service.js";
-import {
-  HostAgentWorkspaceBoundary,
-  M1RunCoordinator,
-} from "./application/m1-run-coordinator.js";
-import { ContentAddressedArtifactStore } from "./artifact-store.js";
+  KandevMattermostBackend,
+} from "./integrations/kandev/mattermost-backend.js";
 import { loadConfig } from "./config.js";
-import { MattermostKandevBot } from "./mattermost/bot.js";
-import { MattermostClient } from "./mattermost/client.js";
-import { SqliteMattermostRunStore } from "./mattermost/durable-run-store.js";
+import { MattermostAgentBot } from "./features/mattermost/bot.js";
+import { MattermostClient } from "./features/mattermost/client.js";
+import { SqliteMattermostRunStore } from "./features/mattermost/durable-run-store.js";
 import {
   OpenAICompatibleRunRouter,
   SingleRepositoryRunRouter,
-} from "./mattermost/natural-language-parser.js";
-import { MattermostIntegrationStore } from "./mattermost/store.js";
-import { createKandevReadinessProbe } from "./readiness.js";
+} from "./features/mattermost/natural-language-parser.js";
+import { MattermostRunService } from "./features/mattermost/run-service.js";
+import { MattermostIntegrationStore } from "./features/mattermost/store.js";
+import { KandevExecutionSupervisor } from "./integrations/kandev/execution-supervisor.js";
+import { createKandevReadinessProbe } from "./integrations/kandev/readiness.js";
+import { KandevRunCoordinator } from "./integrations/kandev/run-coordinator.js";
 import { createWorkflowBridgeServer } from "./server.js";
 
 const config = loadConfig();
@@ -36,7 +34,7 @@ const kandev = new KandevClient({
     ? {}
     : { token: config.kandevToken }),
 });
-const coordinator = new M1RunCoordinator(kernel, kandev, artifacts, {
+const coordinator = new KandevRunCoordinator(kernel, kandev, artifacts, {
   workspaceBoundary: new HostAgentWorkspaceBoundary(
     config.agentWorkspaceRoot,
     config.bridgeControlRoot,
@@ -56,7 +54,7 @@ const mattermostBot = botConfig === undefined ||
   mattermostRunStore === undefined
   ? undefined
   : (() => {
-      const runtime = new M1MattermostRuntime(kernel, coordinator, {
+      const runtime = new KandevMattermostBackend(kernel, coordinator, {
         agentWorkspaceRoot: config.agentWorkspaceRoot,
         bridgeControlRoot: config.bridgeControlRoot,
         workspaceId: botConfig.workspaceId,
@@ -92,7 +90,7 @@ const mattermostBot = botConfig === undefined ||
       const runRouter = botConfig.naturalLanguage === undefined
         ? new SingleRepositoryRunRouter()
         : new OpenAICompatibleRunRouter(botConfig.naturalLanguage);
-      return new MattermostKandevBot(
+      return new MattermostAgentBot(
         botConfig,
         client,
         mattermostStore,
@@ -100,7 +98,7 @@ const mattermostBot = botConfig === undefined ||
         runRouter,
       );
     })();
-const supervisor = new M1ExecutionSupervisor(
+const supervisor = new KandevExecutionSupervisor(
   kernel,
   coordinator,
   {

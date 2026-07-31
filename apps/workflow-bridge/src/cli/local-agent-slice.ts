@@ -14,14 +14,14 @@ import {
   ScriptedProvider,
 } from "@gamestudioflow/local-agent-runtime";
 
-import { createM1ContextManifest } from "../application/m1-context.js";
+import { ContentAddressedArtifactStore } from "../application/agent-runs/artifact-store.js";
+import { createAgentRunContextManifest } from "../application/agent-runs/context.js";
+import { gitMetadataText } from "../application/agent-runs/git-worktree.js";
+import { HostAgentWorkspaceBoundary } from "../application/agent-runs/workspace-boundary.js";
 import {
   LOCAL_AGENT_ADAPTER_ID,
   LocalAgentRunCoordinator,
-} from "../application/local-agent-run-coordinator.js";
-import { HostAgentWorkspaceBoundary } from "../application/m1-run-coordinator.js";
-import { ContentAddressedArtifactStore } from "../artifact-store.js";
-import { gitMetadataText } from "../isolated-git-view.js";
+} from "../integrations/local-agent/run-coordinator.js";
 
 interface Arguments {
   readonly repositoryPath: string;
@@ -389,7 +389,7 @@ async function main(): Promise<void> {
   try {
     const context = kernel.publishContext(
       args.proposalId,
-      createM1ContextManifest(
+      createAgentRunContextManifest(
         {
           proposalId: args.proposalId,
           title: args.title,

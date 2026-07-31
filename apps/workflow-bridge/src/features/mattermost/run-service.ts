@@ -10,6 +10,11 @@ import {
   type Sha256Digest,
 } from "@gamestudioflow/protocol";
 
+import type {
+  AgentRunOutcome,
+  ManagedAgentRunBackendPort,
+} from "../../application/agent-runs/contracts.js";
+
 export type MattermostRunPhase =
   | "queued"
   | "starting"
@@ -181,53 +186,6 @@ export interface MattermostRunKernelPort {
   promote(runId: string, idempotencyKey?: string): PromotionDecision;
 }
 
-export interface MattermostRuntimeLaunch<TRepositoryTarget> {
-  readonly run: RunEnvelope;
-  readonly repositoryAlias: string;
-  /** Resolved only from the constructor allowlist, never from chat input. */
-  readonly repository: TRepositoryTarget;
-  readonly title: string;
-  readonly instruction: string;
-  readonly deadlineAt: string;
-}
-
-export type MattermostRunOutcome =
-  | Readonly<{
-      kind: "candidate";
-      output: OutputEnvelope;
-    }>
-  | Readonly<{
-      kind: "agent_response";
-      output: OutputEnvelope;
-      text: string;
-    }>;
-
-/**
- * An adapter can map this port directly to M1RunCoordinator.launch,
- * waitForCandidate, cancel and verifyPromotionFreshness.
- */
-export interface MattermostRunRuntimePort<TRepositoryTarget> {
-  prepare?(input: {
-    readonly proposalId: string;
-    readonly repositoryAlias: string;
-    readonly repository: TRepositoryTarget;
-    readonly title: string;
-    readonly instruction: string;
-  }): void;
-  launch(input: MattermostRuntimeLaunch<TRepositoryTarget>): Promise<void>;
-  waitForOutcome?(
-    run: RunEnvelope,
-    options: { readonly timeoutMs: number },
-  ): Promise<MattermostRunOutcome>;
-  /** Compatibility fallback for candidate-only runtimes and existing tests. */
-  waitForCandidate?(
-    run: RunEnvelope,
-    options: { readonly timeoutMs: number },
-  ): Promise<OutputEnvelope>;
-  cancel(runId: string, reason: string): Promise<void>;
-  verifyPromotionFreshness(runId: string): Promise<void>;
-}
-
 export type MattermostBackgroundScheduler = (
   task: () => Promise<void>,
 ) => void;
@@ -342,7 +300,7 @@ function candidateSummary(output: OutputEnvelope): MattermostCandidateSummary {
   };
 }
 
-function outcomeFromOutput(output: OutputEnvelope): MattermostRunOutcome {
+function outcomeFromOutput(output: OutputEnvelope): AgentRunOutcome {
   const kind = output.metadata?.outcome_kind;
   if (kind === undefined || kind === "candidate") {
     return { kind: "candidate", output };
@@ -366,7 +324,7 @@ function outcomeFromOutput(output: OutputEnvelope): MattermostRunOutcome {
 }
 
 function agentResponse(
-  outcome: Extract<MattermostRunOutcome, { readonly kind: "agent_response" }>,
+  outcome: Extract<AgentRunOutcome, { readonly kind: "agent_response" }>,
 ): MattermostAgentResponse {
   return {
     outputId: outcome.output.outputId,
@@ -414,7 +372,7 @@ function assertOutputBelongsToRun(
 
 export class MattermostRunService<TRepositoryTarget> {
   readonly #kernel: MattermostRunKernelPort;
-  readonly #runtime: MattermostRunRuntimePort<TRepositoryTarget>;
+  readonly #runtime: ManagedAgentRunBackendPort<TRepositoryTarget>;
   readonly #repositories: ReadonlyMap<string, TRepositoryTarget>;
   readonly #agent: AgentRef;
   readonly #defaultMode: MattermostRunMode;
@@ -431,7 +389,7 @@ export class MattermostRunService<TRepositoryTarget> {
 
   constructor(
     kernel: MattermostRunKernelPort,
-    runtime: MattermostRunRuntimePort<TRepositoryTarget>,
+    runtime: ManagedAgentRunBackendPort<TRepositoryTarget>,
     repositories: Readonly<Record<string, TRepositoryTarget>>,
     options: MattermostRunServiceOptions,
   ) {
@@ -466,13 +424,11 @@ export class MattermostRunService<TRepositoryTarget> {
 
     this.#kernel = kernel;
     this.#runtime = runtime;
-    if (
-      this.#runtime.waitForOutcome === undefined &&
-      this.#runtime.waitForCandidate === undefined
-    ) {
-      throw new Error(
-        "Mattermost runtime must implement waitForOutcome or waitForCandidate.",
-      );
+    if (typeof this.#runtime.prepare !== "function") {
+      throw new Error("Managed Agent runtime must implement prepare.");
+    }
+    if (typeof this.#runtime.waitForOutcome !== "function") {
+      throw new Error("Managed Agent runtime must implement waitForOutcome.");
     }
     this.#repositories = registry;
     this.#agent = { ...options.agent };
@@ -538,7 +494,7 @@ export class MattermostRunService<TRepositoryTarget> {
       requestDigest,
     );
     if (started === undefined) {
-      this.#runtime.prepare?.({
+      this.#runtime.prepare({
         proposalId: input.proposalId,
         repositoryAlias: input.repoAlias,
         repository,
@@ -953,24 +909,10 @@ export class MattermostRunService<TRepositoryTarget> {
     }
   }
 
-  async #waitForOutcome(run: RunEnvelope): Promise<MattermostRunOutcome> {
-    if (this.#runtime.waitForOutcome !== undefined) {
-      return this.#runtime.waitForOutcome(run, {
-        timeoutMs: this.#timeoutMs,
-      });
-    }
-    const waitForCandidate = this.#runtime.waitForCandidate;
-    if (waitForCandidate === undefined) {
-      throw new Error(
-        "Mattermost runtime must implement waitForOutcome or waitForCandidate.",
-      );
-    }
-    return {
-      kind: "candidate",
-      output: await waitForCandidate.call(this.#runtime, run, {
-        timeoutMs: this.#timeoutMs,
-      }),
-    };
+  async #waitForOutcome(run: RunEnvelope): Promise<AgentRunOutcome> {
+    return this.#runtime.waitForOutcome(run, {
+      timeoutMs: this.#timeoutMs,
+    });
   }
 
   #syncOutcome(runId: string): MattermostStoredRun {
@@ -995,7 +937,7 @@ export class MattermostRunService<TRepositoryTarget> {
 
   #markOutcome(
     record: MattermostStoredRun,
-    outcome: MattermostRunOutcome,
+    outcome: AgentRunOutcome,
   ): MattermostStoredRun {
     if (
       record.phase === "cancelled" ||

@@ -6,7 +6,7 @@ import test from "node:test";
 
 import { sha256Digest } from "@gamestudioflow/protocol";
 
-import { ContentAddressedArtifactStore } from "../src/artifact-store.ts";
+import { ContentAddressedArtifactStore } from "../src/application/agent-runs/artifact-store.ts";
 
 test("stores immutable bytes behind a path-free content address", () => {
   const directory = mkdtempSync(path.join(tmpdir(), "gameflow-cas-"));

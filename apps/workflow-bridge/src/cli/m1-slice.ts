@@ -3,16 +3,14 @@ import path from "node:path";
 import { ContextKernel } from "@gamestudioflow/context-kernel";
 import { KandevClient } from "@gamestudioflow/kandev-adapter";
 
-import { createM1ContextManifest } from "../application/m1-context.js";
-import {
-  HostAgentWorkspaceBoundary,
-  M1RunCoordinator,
-} from "../application/m1-run-coordinator.js";
-import { ContentAddressedArtifactStore } from "../artifact-store.js";
-import { loadM1SliceConfig } from "../config.js";
+import { ContentAddressedArtifactStore } from "../application/agent-runs/artifact-store.js";
+import { createAgentRunContextManifest } from "../application/agent-runs/context.js";
 import {
   gitMetadataText,
-} from "../isolated-git-view.js";
+} from "../application/agent-runs/git-worktree.js";
+import { HostAgentWorkspaceBoundary } from "../application/agent-runs/workspace-boundary.js";
+import { loadKandevSliceConfig } from "../integrations/kandev/config.js";
+import { KandevRunCoordinator } from "../integrations/kandev/run-coordinator.js";
 
 interface SliceArguments {
   readonly repositoryPath: string;
@@ -109,7 +107,7 @@ function parseArguments(argv: readonly string[]): SliceArguments {
 }
 
 async function main(): Promise<void> {
-  const config = loadM1SliceConfig();
+  const config = loadKandevSliceConfig();
   const parsedArgs = parseArguments(process.argv.slice(2));
   if (
     parsedArgs.agentProfileId !== undefined &&
@@ -139,7 +137,7 @@ async function main(): Promise<void> {
       ? {}
       : { token: config.kandevToken }),
   });
-  const coordinator = new M1RunCoordinator(
+  const coordinator = new KandevRunCoordinator(
     kernel,
     client,
     new ContentAddressedArtifactStore(config.artifactDirectory),
@@ -151,7 +149,7 @@ async function main(): Promise<void> {
   try {
     const context = kernel.publishContext(
       args.proposalId,
-      createM1ContextManifest(
+      createAgentRunContextManifest(
         args,
         config.agentWorkspaceRoot,
         config.bridgeControlRoot,

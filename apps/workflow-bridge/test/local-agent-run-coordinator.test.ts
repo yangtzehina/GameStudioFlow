@@ -44,12 +44,12 @@ import {
   type Sha256Digest,
 } from "@gamestudioflow/protocol";
 
+import { ContentAddressedArtifactStore } from "../src/application/agent-runs/artifact-store.ts";
+import { HostAgentWorkspaceBoundary } from "../src/application/agent-runs/workspace-boundary.ts";
 import {
   LOCAL_AGENT_ADAPTER_ID,
   LocalAgentRunCoordinator,
-} from "../src/application/local-agent-run-coordinator.ts";
-import { HostAgentWorkspaceBoundary } from "../src/application/m1-run-coordinator.ts";
-import { ContentAddressedArtifactStore } from "../src/artifact-store.ts";
+} from "../src/integrations/local-agent/run-coordinator.ts";
 
 interface Fixture {
   readonly directory: string;

@@ -5,7 +5,7 @@ import {
   NaturalLanguageRunRoutingError,
   OpenAICompatibleRunRouter,
   SingleRepositoryRunRouter,
-} from "../src/mattermost/natural-language-parser.ts";
+} from "../src/features/mattermost/natural-language-parser.ts";
 
 test("single-repository router preserves the instruction and selects the sole alias", async () => {
   const router = new SingleRepositoryRunRouter();

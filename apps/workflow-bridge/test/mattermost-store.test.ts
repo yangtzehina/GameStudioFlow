@@ -7,8 +7,8 @@ import { test } from "node:test";
 
 import { sha256Digest } from "@gamestudioflow/protocol";
 
-import { SqliteMattermostRunStore } from "../src/mattermost/durable-run-store.ts";
-import { MattermostIntegrationStore } from "../src/mattermost/store.ts";
+import { SqliteMattermostRunStore } from "../src/features/mattermost/durable-run-store.ts";
+import { MattermostIntegrationStore } from "../src/features/mattermost/store.ts";
 
 function databaseFile(): { readonly directory: string; readonly file: string } {
   const directory = mkdtempSync(path.join(tmpdir(), "gsf-mattermost-store-"));

@@ -19,6 +19,9 @@ import {
 import os from "node:os";
 import path from "node:path";
 
+import type { RunExecution } from "@gamestudioflow/context-kernel";
+import { sha256Digest } from "@gamestudioflow/protocol";
+
 const FULL_GIT_OBJECT_ID = /^[0-9a-f]{40}$/;
 const EMPTY_TREE_OBJECT_ID =
   "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
@@ -526,4 +529,107 @@ export class IsolatedGitView {
     });
   }
 
+}
+
+export interface LocalWorktreeSnapshot {
+  readonly path: string;
+  readonly headCommit: string;
+  readonly statusBytes: Uint8Array;
+  readonly patchBytes: Uint8Array;
+  readonly fingerprint: string;
+}
+
+export interface AgentWorktreeInspector {
+  snapshot(execution: RunExecution): LocalWorktreeSnapshot;
+}
+
+export class HostGitWorktreeInspector implements AgentWorktreeInspector {
+  readonly #workspaceRoot: string;
+  readonly #controlRoot: string;
+
+  constructor(workspaceRoot: string, controlRoot: string) {
+    this.#workspaceRoot = workspaceRoot;
+    this.#controlRoot = controlRoot;
+  }
+
+  snapshot(execution: RunExecution): LocalWorktreeSnapshot {
+    return localWorktreeSnapshot(
+      execution,
+      this.#workspaceRoot,
+      this.#controlRoot,
+    );
+  }
+}
+
+function localWorktreeSnapshot(
+  execution: RunExecution,
+  workspaceRoot: string,
+  controlRoot: string,
+): LocalWorktreeSnapshot {
+  const configuredPath = execution.worktrees[0]?.path;
+  if (configuredPath === undefined || configuredPath.trim().length === 0) {
+    throw new Error("M1 execution is missing its local worktree path");
+  }
+  let worktreePath: string;
+  try {
+    worktreePath = realpathSync.native(configuredPath);
+  } catch {
+    throw new Error(
+      "M1 requires the Kandev worktree to be readable on the Workflow Bridge host",
+    );
+  }
+  const view = new IsolatedGitView(worktreePath, workspaceRoot, controlRoot);
+  try {
+    const statusBytes = view.bytes([
+      "status",
+      "--porcelain=v1",
+      "-z",
+      "--untracked-files=all",
+      "--ignore-submodules=all",
+      "--no-renames",
+    ]);
+    const statusRecords = Buffer.from(statusBytes)
+      .toString("utf8")
+      .split("\0")
+      .filter((record) => record.length > 0);
+    for (const record of statusRecords) {
+      if (record.slice(0, 2) === "??") {
+        throw new Error(
+          "M1 candidate contains an untracked file omitted by the raw-byte host patch; commit it or modify only tracked files",
+        );
+      }
+    }
+    const headCommit = view.headCommit;
+    const baseCommit = execution.metadata?.expected_base_commit;
+    if (typeof baseCommit !== "string" || baseCommit.length === 0) {
+      throw new Error(
+        "Run execution is missing immutable expected_base_commit metadata",
+      );
+    }
+    const patchBytes = view.bytes([
+      "diff",
+      "--no-ext-diff",
+      "--no-textconv",
+      "--binary",
+      "--full-index",
+      "--ignore-submodules=all",
+      "--no-renames",
+      baseCommit,
+      "--",
+    ]);
+    return {
+      path: worktreePath,
+      headCommit,
+      statusBytes,
+      patchBytes,
+      fingerprint: sha256Digest({
+        head_commit: headCommit,
+        source_index_digest: view.sourceIndexDigest,
+        status_digest: sha256Digest(statusBytes),
+        patch_digest: sha256Digest(patchBytes),
+      }),
+    };
+  } finally {
+    view.close();
+  }
 }

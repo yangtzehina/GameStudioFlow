@@ -7,24 +7,24 @@ import test from "node:test";
 
 import { sha256Digest } from "@gamestudioflow/protocol";
 
-import type { MattermostBotConfig } from "../src/config.ts";
+import type { MattermostBotConfig } from "../src/features/mattermost/config.ts";
 import type {
   MattermostRunStatus,
   StartMattermostRunInput,
   StartMattermostRunReceipt,
-} from "../src/application/mattermost-run-service.ts";
+} from "../src/features/mattermost/run-service.ts";
 import {
-  MattermostKandevBot,
+  MattermostAgentBot as MattermostKandevBot,
   type MattermostRunApplication,
-} from "../src/mattermost/bot.ts";
+} from "../src/features/mattermost/bot.ts";
 import type {
   CreateMattermostPostInput,
   MattermostBotClient,
   MattermostPost,
   MattermostPostListener,
-} from "../src/mattermost/client.ts";
-import { SingleRepositoryRunRouter } from "../src/mattermost/natural-language-parser.ts";
-import { MattermostIntegrationStore } from "../src/mattermost/store.ts";
+} from "../src/features/mattermost/client.ts";
+import { SingleRepositoryRunRouter } from "../src/features/mattermost/natural-language-parser.ts";
+import { MattermostIntegrationStore } from "../src/features/mattermost/store.ts";
 
 const USER_ID = "u".repeat(26);
 const BOT_ID = "b".repeat(26);

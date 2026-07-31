@@ -9,7 +9,7 @@ import {
   type RunEnvelope,
 } from "@gamestudioflow/protocol";
 
-import { buildPinnedRunPrompt } from "../src/pinned-prompt.ts";
+import { buildPinnedRunPrompt } from "../src/integrations/kandev/prompt.ts";
 
 function fixture(): {
   readonly context: ReturnType<typeof createContextSnapshot>;

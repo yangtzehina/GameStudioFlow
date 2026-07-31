@@ -14,12 +14,12 @@ const MISSING_DEADLINE_REASON =
 const RECOVERY_FAILURE_STOP_REASON =
   "GameStudioFlow stopped a run after recovery failed";
 
-export interface M1RecoveryKernelPort {
+export interface KandevRecoveryKernelPort {
   listOpenExecutions(adapterId: string): RunExecution[];
   run(runId: string): RunEnvelope;
 }
 
-export interface M1RecoveryCoordinatorPort {
+export interface KandevRecoveryCoordinatorPort {
   reconcile(runId: string): Promise<RunExecution>;
   collectCandidate(run: RunEnvelope): Promise<{ readonly runId: string }>;
   cancel(runId: string, reason?: string): Promise<void>;
@@ -31,7 +31,7 @@ export interface M1RecoveryCoordinatorPort {
  * makes that lifecycle explicit: a future adapter can return a per-run
  * disposer, while the current adapter closes its WebSocket in `close`.
  */
-export interface M1RecoverySubscriptionPort {
+export interface KandevRecoverySubscriptionPort {
   /**
    * Establishes the coordinator control channel without subscribing an unsafe
    * execution. This is used to stop expired/unbounded sessions.
@@ -41,14 +41,14 @@ export interface M1RecoverySubscriptionPort {
   close(): void;
 }
 
-export interface M1SupervisorScheduler {
+export interface KandevSupervisorScheduler {
   now(): number;
   schedule(callback: () => void, delayMs: number): unknown;
   cancel(handle: unknown): void;
 }
 
-export interface M1ExecutionSupervisorOptions {
-  readonly scheduler?: M1SupervisorScheduler;
+export interface KandevExecutionSupervisorOptions {
+  readonly scheduler?: KandevSupervisorScheduler;
   readonly pollIntervalMs?: number;
   readonly onBackgroundError?: (error: unknown, runId: string) => void;
   /**
@@ -59,7 +59,7 @@ export interface M1ExecutionSupervisorOptions {
   readonly isRecoveryClaimed?: (execution: RunExecution) => boolean;
 }
 
-export interface M1RecoverySummary {
+export interface KandevRecoverySummary {
   readonly inspected: number;
   readonly resumed: number;
   readonly reconciledTerminal: number;
@@ -67,7 +67,7 @@ export interface M1RecoverySummary {
   readonly scheduled: number;
 }
 
-function defaultScheduler(): M1SupervisorScheduler {
+function defaultScheduler(): KandevSupervisorScheduler {
   return {
     now: Date.now,
     schedule: (callback, delayMs) => setTimeout(callback, delayMs),
@@ -94,11 +94,11 @@ function deadlineMillis(execution: RunExecution): number | undefined {
  * traffic. The persisted absolute deadline remains authoritative across
  * process restarts; timers are only an in-process wake-up mechanism.
  */
-export class M1ExecutionSupervisor {
-  readonly #kernel: M1RecoveryKernelPort;
-  readonly #coordinator: M1RecoveryCoordinatorPort;
-  readonly #subscriptions: M1RecoverySubscriptionPort;
-  readonly #scheduler: M1SupervisorScheduler;
+export class KandevExecutionSupervisor {
+  readonly #kernel: KandevRecoveryKernelPort;
+  readonly #coordinator: KandevRecoveryCoordinatorPort;
+  readonly #subscriptions: KandevRecoverySubscriptionPort;
+  readonly #scheduler: KandevSupervisorScheduler;
   readonly #pollIntervalMs: number;
   readonly #onBackgroundError: (error: unknown, runId: string) => void;
   readonly #isRecoveryClaimed: (execution: RunExecution) => boolean;
@@ -115,10 +115,10 @@ export class M1ExecutionSupervisor {
   #closed = false;
 
   constructor(
-    kernel: M1RecoveryKernelPort,
-    coordinator: M1RecoveryCoordinatorPort,
-    subscriptions: M1RecoverySubscriptionPort,
-    options: M1ExecutionSupervisorOptions = {},
+    kernel: KandevRecoveryKernelPort,
+    coordinator: KandevRecoveryCoordinatorPort,
+    subscriptions: KandevRecoverySubscriptionPort,
+    options: KandevExecutionSupervisorOptions = {},
   ) {
     this.#kernel = kernel;
     this.#coordinator = coordinator;
@@ -151,7 +151,7 @@ export class M1ExecutionSupervisor {
     this.#isRecoveryClaimed = options.isRecoveryClaimed ?? (() => false);
   }
 
-  async start(): Promise<M1RecoverySummary> {
+  async start(): Promise<KandevRecoverySummary> {
     if (this.#started) {
       throw new Error("M1 execution supervisor has already started");
     }

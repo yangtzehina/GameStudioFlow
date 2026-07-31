@@ -6,17 +6,15 @@ import {
 } from "@gamestudioflow/protocol";
 
 import type {
-  MattermostRunOutcome,
-  MattermostRunRuntimePort,
-} from "./mattermost-run-service.js";
-import { createM1ContextManifest } from "./m1-context.js";
-import {
-  HostAgentWorkspaceBoundary,
-  type M1RunCoordinator,
-} from "./m1-run-coordinator.js";
-import { gitMetadataText } from "../isolated-git-view.js";
+  AgentRunOutcome,
+  ManagedAgentRunBackendPort,
+} from "../../application/agent-runs/contracts.js";
+import { createAgentRunContextManifest } from "../../application/agent-runs/context.js";
+import { gitMetadataText } from "../../application/agent-runs/git-worktree.js";
+import { HostAgentWorkspaceBoundary } from "../../application/agent-runs/workspace-boundary.js";
+import type { KandevRunCoordinator } from "./run-coordinator.js";
 
-export interface M1MattermostRuntimeOptions {
+export interface KandevMattermostBackendOptions {
   readonly agentWorkspaceRoot: string;
   readonly bridgeControlRoot: string;
   readonly workspaceId: string;
@@ -27,16 +25,17 @@ export interface M1MattermostRuntimeOptions {
   readonly executorProfileId: string;
 }
 
-export class M1MattermostRuntime implements MattermostRunRuntimePort<string> {
+export class KandevMattermostBackend
+  implements ManagedAgentRunBackendPort<string> {
   readonly #kernel: ContextKernel;
-  readonly #coordinator: M1RunCoordinator;
-  readonly #options: M1MattermostRuntimeOptions;
+  readonly #coordinator: KandevRunCoordinator;
+  readonly #options: KandevMattermostBackendOptions;
   readonly #boundary: HostAgentWorkspaceBoundary;
 
   constructor(
     kernel: ContextKernel,
-    coordinator: M1RunCoordinator,
-    options: M1MattermostRuntimeOptions,
+    coordinator: KandevRunCoordinator,
+    options: KandevMattermostBackendOptions,
   ) {
     this.#kernel = kernel;
     this.#coordinator = coordinator;
@@ -55,7 +54,7 @@ export class M1MattermostRuntime implements MattermostRunRuntimePort<string> {
     readonly instruction: string;
   }): void {
     const repository = this.#boundary.source(input.repository);
-    const manifest = createM1ContextManifest(
+    const manifest = createAgentRunContextManifest(
       {
         proposalId: input.proposalId,
         title: input.title,
@@ -111,7 +110,7 @@ export class M1MattermostRuntime implements MattermostRunRuntimePort<string> {
           "Recovered Mattermost execution is not bound to the frozen Run context",
         );
       }
-      // M1RunCoordinator and the recovery supervisor own authoritative
+      // KandevRunCoordinator and the recovery supervisor own authoritative
       // reconciliation for an already-bound Kandev Session. Do not create a
       // second Task/Session after a Bridge restart.
       return;
@@ -142,32 +141,11 @@ export class M1MattermostRuntime implements MattermostRunRuntimePort<string> {
     });
   }
 
-  async waitForCandidate(
-    run: RunEnvelope,
-    options: { readonly timeoutMs: number },
-  ) {
-    return this.#coordinator.waitForCandidate(run, options);
-  }
-
   async waitForOutcome(
     run: RunEnvelope,
     options: { readonly timeoutMs: number },
-  ): Promise<MattermostRunOutcome> {
-    const waitForOutcome = (
-      this.#coordinator as M1RunCoordinator & {
-        readonly waitForOutcome?: (
-          run: RunEnvelope,
-          options: { readonly timeoutMs: number },
-        ) => Promise<MattermostRunOutcome>;
-      }
-    ).waitForOutcome;
-    if (waitForOutcome !== undefined) {
-      return waitForOutcome.call(this.#coordinator, run, options);
-    }
-    return {
-      kind: "candidate",
-      output: await this.#coordinator.waitForCandidate(run, options),
-    };
+  ): Promise<AgentRunOutcome> {
+    return this.#coordinator.waitForOutcome(run, options);
   }
 
   async cancel(runId: string, reason: string): Promise<void> {

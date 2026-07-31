@@ -18,8 +18,8 @@ import type {
   MattermostApprovalReceipt,
   MattermostRunMode,
   MattermostRunStatus,
-} from "../application/mattermost-run-service.js";
-import type { MattermostBotConfig } from "../config.js";
+} from "./run-service.js";
+import type { MattermostBotConfig } from "./config.js";
 import {
   parseMattermostCommand,
   type MattermostCommandParseResult,
@@ -198,7 +198,7 @@ function helpMessage(botUsername: string, aliases: readonly string[]): string {
   ].join("\n");
 }
 
-export class MattermostKandevBot {
+export class MattermostAgentBot {
   readonly #config: MattermostBotConfig;
   readonly #client: MattermostBotClient;
   readonly #store: MattermostIntegrationStore;

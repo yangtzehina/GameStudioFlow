@@ -40,24 +40,36 @@ GameStudioFlow workflow-bridge
 
 ## 仓库范围
 
-本仓库计划包含：
+当前仓库按以下边界组织：
 
 ```text
 apps/
-  workflow-bridge/       可部署的编排服务
+  workflow-bridge/                 可部署的编排服务
+    src/
+      application/agent-runs/      Runtime 中立契约与共享 CAS/Git/workspace 规则
+      features/mattermost/         Mattermost ingress、命令、回帖与持久化
+      integrations/kandev/         Kandev 执行策略、封存、恢复与 readiness
+      integrations/local-agent/    严格本地 Runtime 实验接入
+      cli/                          显式验证入口
 packages/
-  protocol/              跨系统协议与 JSON Schema
-  context-kernel/        Context、Evidence、Promotion Gate
-  agent-runtime/         Runtime 中立审计契约（实验）
-  local-agent-runtime/   SQLite/Worker 确定性参考实现（实验）
-  mattermost-adapter/    Mattermost Bot/Webhook 接入
-  kandev-adapter/        Kandev Task/Session/Event 接入
-  git-adapter/           Git 与 CI Evidence 接入
-deploy/                  本地与单机部署配置
-docs/                    架构、路线和运维文档
-examples/                可运行的游戏研发工作流示例
-tests/                   Contract、Integration 与 E2E 测试
+  protocol/                        跨系统协议与 JSON Schema
+  context-kernel/                  Context、Evidence、Promotion Gate
+  agent-runtime/                   严格审计 Runtime 契约（实验）
+  local-agent-runtime/             SQLite/Worker 确定性参考实现（实验）
+  kandev-adapter/                  Kandev HTTP/WebSocket 与 wire 校验
+benchmarks/                         Runtime 对照与故障夹具
+deploy/                             本地与单机部署配置
+docs/                               架构、路线和运维文档
+examples/                           可运行的游戏研发工作流示例
 ```
+
+Bridge 测试位于 `apps/workflow-bridge/test/`，各 package 测试位于自身的
+`test/`；不存在顶层 `tests/`、`mattermost-adapter` 或 `git-adapter` package。
+Bridge 使用两层 Runtime 边界：应用层的中立执行契约统一 Mattermost、Kandev 与
+Local coordinator 的交互；底层 `AuditedAgentRuntimePort` 仍保留完整 journal、
+mutation ledger、attestation 和不可逆停止证明，只允许真实满足这些保证的 Runtime
+实现。Kandev 不伪造这些严格能力，其专属 fail-closed 状态机位于
+`integrations/kandev/`。
 
 Mattermost 和 Kandev 是独立部署的外部服务。本项目不会复制、vendor 或链接它们的源码；集成通过 HTTP、WebSocket、Webhook 等公开接口完成。
 

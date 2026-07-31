@@ -11,11 +11,11 @@ import {
 } from "@gamestudioflow/protocol";
 
 import {
-  M1ExecutionSupervisor,
-  type M1RecoveryCoordinatorPort,
-  type M1RecoverySubscriptionPort,
-  type M1SupervisorScheduler,
-} from "../src/application/m1-execution-supervisor.ts";
+  KandevExecutionSupervisor as M1ExecutionSupervisor,
+  type KandevRecoveryCoordinatorPort as M1RecoveryCoordinatorPort,
+  type KandevRecoverySubscriptionPort as M1RecoverySubscriptionPort,
+  type KandevSupervisorScheduler as M1SupervisorScheduler,
+} from "../src/integrations/kandev/execution-supervisor.ts";
 
 const DIGEST =
   "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";

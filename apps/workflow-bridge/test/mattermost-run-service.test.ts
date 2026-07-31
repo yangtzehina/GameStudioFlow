@@ -18,11 +18,13 @@ import {
   InMemoryMattermostRunStore,
   MattermostRunService,
   type MattermostBackgroundScheduler,
-  type MattermostRunRuntimePort,
   type MattermostStoredRun,
   type StartMattermostRunInput,
-} from "../src/application/mattermost-run-service.ts";
-import { SqliteMattermostRunStore } from "../src/mattermost/durable-run-store.ts";
+} from "../src/features/mattermost/run-service.ts";
+import type {
+  ManagedAgentRunBackendPort as MattermostRunRuntimePort,
+} from "../src/application/agent-runs/contracts.ts";
+import { SqliteMattermostRunStore } from "../src/features/mattermost/durable-run-store.ts";
 
 interface RepositoryTarget {
   readonly repositoryPath: string;
@@ -133,6 +135,8 @@ function startInput(
   };
 }
 
+function prepareManagedRun(): void {}
+
 test("starts immediately, resolves only allowlisted repositories, and replays a postId", async (t) => {
   const kernel = new ContextKernel();
   t.after(() => kernel.close());
@@ -147,15 +151,16 @@ test("starts immediately, resolves only allowlisted repositories, and replays a 
   }> = [];
   let waitCalls = 0;
   const runtime: MattermostRunRuntimePort<RepositoryTarget> = {
+    prepare: prepareManagedRun,
     async launch(input): Promise<void> {
       launches.push({
         repository: input.repository,
         repositoryAlias: input.repositoryAlias,
       });
     },
-    async waitForCandidate(run): Promise<OutputEnvelope> {
+    async waitForOutcome(run) {
       waitCalls += 1;
-      return recordCandidate(kernel, run);
+      return { kind: "candidate", output: recordCandidate(kernel, run) };
     },
     async cancel(): Promise<void> {},
     async verifyPromotionFreshness(): Promise<void> {},
@@ -231,6 +236,7 @@ test("agent_request lets Codex return a terminal answer that cannot be approved 
   let freshnessChecks = 0;
   const response = "这是架构说明，不需要修改代码。";
   const runtime: MattermostRunRuntimePort<RepositoryTarget> = {
+    prepare: prepareManagedRun,
     async launch(): Promise<void> {},
     async waitForOutcome(run) {
       const output = recordAgentResponse(kernel, run, response);
@@ -281,6 +287,7 @@ test("implementation mode fails closed if a runtime reports a text answer", asyn
   const scheduler = new ManualScheduler();
   const response = "No code change was needed.";
   const runtime: MattermostRunRuntimePort<RepositoryTarget> = {
+    prepare: prepareManagedRun,
     async launch(): Promise<void> {},
     async waitForOutcome(run) {
       const output = recordAgentResponse(kernel, run, response);
@@ -309,6 +316,123 @@ test("implementation mode fails closed if a runtime reports a text answer", asyn
   assert.equal(failed.response, undefined);
 });
 
+test("managed runtime contract rejects the removed candidate-only fallback", (t) => {
+  const kernel = new ContextKernel();
+  t.after(() => kernel.close());
+  assert.throws(
+    () => new MattermostRunService(
+      kernel,
+      {
+        prepare: prepareManagedRun,
+        async launch(): Promise<void> {},
+        async waitForCandidate(): Promise<OutputEnvelope> {
+          throw new Error("legacy fallback must never run");
+        },
+        async cancel(): Promise<void> {},
+        async verifyPromotionFreshness(): Promise<void> {},
+      } as unknown as MattermostRunRuntimePort<RepositoryTarget>,
+      { "game-client": { repositoryPath: "/trusted/game-client" } },
+      { agent: { adapterId: "kandev", tool: "codex" } },
+    ),
+    /must implement waitForOutcome/,
+  );
+});
+
+test("managed runtime contract rejects a missing prepare hook", (t) => {
+  const kernel = new ContextKernel();
+  t.after(() => kernel.close());
+  assert.throws(
+    () => new MattermostRunService(
+      kernel,
+      {
+        async launch(): Promise<void> {},
+        async waitForOutcome() {
+          throw new Error("missing prepare backend must never run");
+        },
+        async cancel(): Promise<void> {},
+        async verifyPromotionFreshness(): Promise<void> {},
+      } as unknown as MattermostRunRuntimePort<RepositoryTarget>,
+      { "game-client": { repositoryPath: "/trusted/game-client" } },
+      { agent: { adapterId: "kandev", tool: "codex" } },
+    ),
+    /must implement prepare/,
+  );
+});
+
+test("managed runtime contract rejects a foreign Run output", async (t) => {
+  const kernel = new ContextKernel();
+  t.after(() => kernel.close());
+  publishProposal(kernel, "PROP-MM-1");
+  publishProposal(kernel, "PROP-FOREIGN");
+  const foreign = kernel.startRun("PROP-FOREIGN", {
+    adapterId: "kandev",
+    tool: "codex",
+  });
+  const scheduler = new ManualScheduler();
+  const runtime: MattermostRunRuntimePort<RepositoryTarget> = {
+    prepare: prepareManagedRun,
+    async launch(): Promise<void> {},
+    async waitForOutcome() {
+      return {
+        kind: "candidate",
+        output: recordCandidate(kernel, foreign, "foreign candidate"),
+      };
+    },
+    async cancel(): Promise<void> {},
+    async verifyPromotionFreshness(): Promise<void> {},
+  };
+  const service = new MattermostRunService(
+    kernel,
+    runtime,
+    { "game-client": { repositoryPath: "/trusted/game-client" } },
+    {
+      agent: { adapterId: "kandev", tool: "codex" },
+      schedule: scheduler.schedule,
+    },
+  );
+
+  const started = await service.start(startInput());
+  await scheduler.runNext();
+
+  const status = await service.status(started.runId);
+  assert.equal(status.phase, "failed");
+  assert.match(status.error ?? "", /does not belong to the requested run/);
+  assert.equal(kernel.outputForRun(started.runId), undefined);
+});
+
+test("managed runtime contract records no Output when execution fails", async (t) => {
+  const kernel = new ContextKernel();
+  t.after(() => kernel.close());
+  publishProposal(kernel, "PROP-MM-1");
+  const scheduler = new ManualScheduler();
+  const runtime: MattermostRunRuntimePort<RepositoryTarget> = {
+    prepare: prepareManagedRun,
+    async launch(): Promise<void> {},
+    async waitForOutcome() {
+      throw new Error("backend collection failed");
+    },
+    async cancel(): Promise<void> {},
+    async verifyPromotionFreshness(): Promise<void> {},
+  };
+  const service = new MattermostRunService(
+    kernel,
+    runtime,
+    { "game-client": { repositoryPath: "/trusted/game-client" } },
+    {
+      agent: { adapterId: "kandev", tool: "codex" },
+      schedule: scheduler.schedule,
+    },
+  );
+
+  const started = await service.start(startInput());
+  await scheduler.runNext();
+
+  const status = await service.status(started.runId);
+  assert.equal(status.phase, "failed");
+  assert.match(status.error ?? "", /backend collection failed/);
+  assert.equal(kernel.outputForRun(started.runId), undefined);
+});
+
 test("a lost transport insert recovers the Kernel Run before mutable prepare", async (t) => {
   class RejectingInsertStore extends InMemoryMattermostRunStore {
     override insert(_record: MattermostStoredRun): void {
@@ -328,8 +452,11 @@ test("a lost transport insert recovers the Kernel Run before mutable prepare", a
       if (rejectPrepare) throw new Error("repository context drifted");
     },
     async launch(): Promise<void> {},
-    async waitForCandidate(run): Promise<OutputEnvelope> {
-      return recordCandidate(kernel, run, "recovered candidate");
+    async waitForOutcome(run) {
+      return {
+        kind: "candidate",
+        output: recordCandidate(kernel, run, "recovered candidate"),
+      };
     },
     async cancel(): Promise<void> {},
     async verifyPromotionFreshness(): Promise<void> {},
@@ -382,8 +509,9 @@ test("recovers a durable queued run after restart without creating a second Kern
     const firstService = new MattermostRunService(
       firstKernel,
       {
+        prepare: prepareManagedRun,
         async launch(): Promise<void> {},
-        async waitForCandidate(): Promise<OutputEnvelope> {
+        async waitForOutcome() {
           throw new Error("first process never dispatched its queued task");
         },
         async cancel(): Promise<void> {},
@@ -409,11 +537,19 @@ test("recovers a durable queued run after restart without creating a second Kern
       const recoveredService = new MattermostRunService(
         recoveredKernel,
         {
+          prepare: prepareManagedRun,
           async launch(): Promise<void> {
             launches += 1;
           },
-          async waitForCandidate(run): Promise<OutputEnvelope> {
-            return recordCandidate(recoveredKernel, run, "recovered candidate");
+          async waitForOutcome(run) {
+            return {
+              kind: "candidate",
+              output: recordCandidate(
+                recoveredKernel,
+                run,
+                "recovered candidate",
+              ),
+            };
           },
           async cancel(): Promise<void> {},
           async verifyPromotionFreshness(): Promise<void> {},
@@ -461,12 +597,13 @@ test("cancelling a queued run prevents any runtime side effect", async (t) => {
   let waitCalls = 0;
   let cancelCalls = 0;
   const runtime: MattermostRunRuntimePort<RepositoryTarget> = {
+    prepare: prepareManagedRun,
     async launch(): Promise<void> {
       launchCalls += 1;
     },
-    async waitForCandidate(): Promise<OutputEnvelope> {
+    async waitForOutcome() {
       waitCalls += 1;
-      throw new Error("waitForCandidate must not be reached");
+      throw new Error("waitForOutcome must not be reached");
     },
     async cancel(): Promise<void> {
       cancelCalls += 1;
@@ -505,13 +642,14 @@ test("cancelling during launch waits for binding and cancels the runtime exactly
   const cancelReasons: string[] = [];
   let waitCalls = 0;
   const runtime: MattermostRunRuntimePort<RepositoryTarget> = {
+    prepare: prepareManagedRun,
     async launch(): Promise<void> {
       launchEntered.resolve();
       await releaseLaunch.promise;
     },
-    async waitForCandidate(): Promise<OutputEnvelope> {
+    async waitForOutcome() {
       waitCalls += 1;
-      throw new Error("waitForCandidate must not be reached");
+      throw new Error("waitForOutcome must not be reached");
     },
     async cancel(_runId, reason): Promise<void> {
       cancelCalls += 1;
@@ -557,13 +695,14 @@ test("a failed launch with a pending cancel settles cancelled without runtime ca
   const releaseLaunch = deferred<void>();
   let cancelCalls = 0;
   const runtime: MattermostRunRuntimePort<RepositoryTarget> = {
+    prepare: prepareManagedRun,
     async launch(): Promise<void> {
       launchEntered.resolve();
       await releaseLaunch.promise;
       throw new Error("launch failed before returning a binding");
     },
-    async waitForCandidate(): Promise<OutputEnvelope> {
-      throw new Error("waitForCandidate must not be reached");
+    async waitForOutcome() {
+      throw new Error("waitForOutcome must not be reached");
     },
     async cancel(): Promise<void> {
       cancelCalls += 1;
@@ -605,13 +744,14 @@ test("a late cancel observes an authoritative candidate and never cancels its fi
   let cancelCalls = 0;
   let waitCalls = 0;
   const runtime: MattermostRunRuntimePort<RepositoryTarget> = {
+    prepare: prepareManagedRun,
     async launch(): Promise<void> {},
-    async waitForCandidate(run): Promise<OutputEnvelope> {
+    async waitForOutcome(run) {
       waitCalls += 1;
       const output = recordCandidate(kernel, run, "already finished patch");
       candidateRecorded.resolve();
       await releaseCandidate.promise;
-      return output;
+      return { kind: "candidate", output };
     },
     async cancel(): Promise<void> {
       cancelCalls += 1;
@@ -655,12 +795,16 @@ test("promotion is kernel-gated: missing trusted evidence holds without a Git mu
   let cancelCalls = 0;
   let freshnessChecks = 0;
   const runtime: MattermostRunRuntimePort<RepositoryTarget> = {
+    prepare: prepareManagedRun,
     async launch(): Promise<void> {
       launchCalls += 1;
     },
-    async waitForCandidate(run): Promise<OutputEnvelope> {
+    async waitForOutcome(run) {
       waitCalls += 1;
-      return recordCandidate(kernel, run, "promotion candidate patch");
+      return {
+        kind: "candidate",
+        output: recordCandidate(kernel, run, "promotion candidate patch"),
+      };
     },
     async cancel(): Promise<void> {
       cancelCalls += 1;

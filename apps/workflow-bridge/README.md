@@ -23,6 +23,38 @@ does not classify the request as chat or coding. Codex may return final text or
 work in the isolated worktree, while Mattermost never receives a repository
 path or Kandev credential.
 
+## Source layout and runtime boundaries
+
+The Bridge keeps collaboration features, application contracts, and backend
+assurance logic separate:
+
+```text
+src/
+  application/agent-runs/    neutral outcomes, ports, CAS, Context/workspace/Git rules
+  features/mattermost/       bot ingress, commands, replies, configuration, and stores
+  integrations/kandev/       Kandev launch, reconcile, sealing, recovery, and readiness
+  integrations/local-agent/  strict local reference-runtime coordinator
+  cli/                       explicit validation entrypoints
+  config.ts                  compatibility configuration facade
+  index.ts                   composition root
+  server.ts                  HTTP liveness, readiness, and legacy action route
+```
+
+`AgentRunOutcome`, `AgentRunExecutionPort`, and `ManagedAgentRunBackendPort`
+form the application-level contract. Mattermost depends only on the managed
+backend shape; it does not import Kandev DTOs. The Kandev integration implements
+that managed backend and retains its own fail-closed Task/Session/turn and
+candidate-sealing state machine. The Local coordinator implements the common
+execution shape over the stricter `AuditedAgentRuntimePort`.
+
+The strict port is deliberately unchanged: it requires an authoritative
+journal, complete mutation ledger, runtime attestation, and irreversible stop
+receipt. Kandev currently proves a different set of facts through authoritative
+control-plane reads, a Bridge-owned Host Git view, and a quiescence fence after
+one `session.stop(force:true)`. It does not implement or emulate the strict
+port. `@gamestudioflow/kandev-adapter` remains the transport-only package for
+HTTP/WebSocket, DTO, normalization, and wire validation.
+
 ## Requirements
 
 - Node.js 24 or newer.
@@ -171,17 +203,24 @@ Task, Repository, profile snapshot, runtime execution ID, frozen base commit,
 and worktree, then binds them to the Kernel. Only then does `start_created`
 start that same Session. The Task must have exactly one Session throughout the
 run. The bridge pins its sole turn, Kandev's full raw prompt, and the turn's
-runtime snapshot as one tuple. The default hidden-template digest is
+runtime attestation as one tuple. The default hidden-template digest is
 `sha256:c7ccf2e3f56ff169842a06f2f65701ac28a7811242fb72d0601252af1df40485`;
 it is the audited Kandev commit's neutral task prompt after `TrimSpace` and
-Task/Session ID normalization. Runtime provider defaults are accepted only
-when every selected option equals the same-ID write-once baseline; model,
-mode, unknown fields, duplicate options, and later drift are checked
-fail-closed.
+Task/Session ID normalization. Kandev creates the turn before ACP model
+negotiation necessarily settles, so that immutable turn snapshot is treated
+as intent, not sufficient proof that the provider accepted it. Launch waits
+for a write-once provider baseline plus two consecutive matching live
+`runtime_config`, model-selector, mode-selector, and `session_mode` reads. The
+provider baseline model may legitimately differ from the requested model;
+live model/mode, the audited option set, unknown fields, duplicate options,
+and later drift are checked fail-closed.
 
 The live agent profile and MCP control plane are re-read immediately before
 start and on every reconcile, and the prepared profile snapshot is checked
-against a strict field allowlist. Kandev does not expose CLI flags, environment
+against a strict field allowlist. After start, Kandev asynchronously projects
+the provider's current model into `agent_profile_snapshot.model`; runtime
+provenance therefore comes from the pinned provider attestation while all
+other profile identity and safety fields remain strict. Kandev does not expose CLI flags, environment
 bindings, or command prefix in that snapshot, so preventing a control-plane
 mutation in the remaining request race is explicitly a trusted loopback
 Kandev/Agent-Host boundary. An empty profile MCP configuration only excludes

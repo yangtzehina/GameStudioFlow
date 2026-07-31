@@ -19,10 +19,10 @@ Proposal
 以下描述目标端到端组件边界。当前交付级别是 **Kandev + ACP Private Preview**：
 仅面向可信单用户和 loopback/private-network 验证，不代表多用户生产就绪。M0 协议与
 Context Kernel 已完成，M1 的 Kandev
-Adapter、execution projection 和 fail-closed 候选收集已实现；2026-07-30 的
+Adapter、execution projection 和 fail-closed 候选收集已实现；2026-07-31 的
 Apple Silicon Mac 原生验证已在 Codex Seatbelt 内完成真实代码修改，并生成
 byte-verified 非空 Candidate。当前结论是“私有单 Agent 功能可用”，生产级不可逆
-封存、多操作者隔离和版本 attestation 仍待补齐。另有一个不接真实模型的
+封存、多操作者隔离和 ACP/Codex 制品版本 attestation 仍待补齐。另有一个不接真实模型的
 `local-agent-sim` 决策实验，用于验证 Runtime 中立契约和严格 Candidate 封存；它
 不是默认执行后端。实际进度以
 [开发路线](roadmap.md)、[M1 Mac 原生验证](evidence/m1-macos-native-validation.md)
@@ -35,21 +35,38 @@ byte-verified 非空 Candidate。当前结论是“私有单 Agent 功能可用�
 
 ### workflow-bridge：流程控制面
 
-这是 GameStudioFlow 的主要可部署程序，目标组合：
+这是 GameStudioFlow 的主要可部署程序，按职责组合：
 
-- Context Kernel；
-- Mattermost Adapter；
-- Kandev Adapter；
-- Git/CI Adapter；
-- SQLite 持久化与 outbox。
+- `features/mattermost`：身份、命令、自然语言入口、Thread outbox 和持久化；
+- `application/agent-runs`：Runtime 中立的结果/执行/托管契约，以及共享
+  Context、CAS、workspace 和 Host Git 规则；
+- `integrations/kandev`：Kandev 专属启动、权威回读、候选封存、恢复和 readiness；
+- `integrations/local-agent`：严格本地 Runtime 实验接入；
+- Context Kernel、SQLite/CAS 和 HTTP 组合根。
 
-完成后它负责冻结输入、校验绑定关系、执行 Promotion Gate，并把权威状态投影回 Mattermost 与 Kandev。
+它负责冻结输入、校验绑定关系、执行 Promotion Gate，并把权威状态投影回
+Mattermost 与 Kandev。Mattermost 是 Bridge 内部 feature，不是一个尚未存在的
+独立 package；Kandev 的协议 transport 则独立留在
+`@gamestudioflow/kandev-adapter`。
 
 ### Kandev：Agent 执行控制面
 
-负责 Agent profile、session、流式事件、worktree、cancel/resume 以及本地、Docker 或 SSH executor。GameStudioFlow 只依赖声明的能力；某个 Agent 不支持 resume 或结构化事件时必须显式降级，不能伪造等价能力。
+负责 Agent profile、session、流式事件、worktree、cancel/resume 以及本地、Docker 或 SSH executor。GameStudioFlow 只依赖声明的能力；某个 Agent 不支持 resume 或结构化事件时必须显式降级，不能伪造等价能力。启动时 Bridge 不把会被 Kandev 异步改写的 `agent_profile_snapshot.model` 当成执行证明；它等待 ACP 的 provider baseline、live runtime、model selector 与 mode selector 连续两次一致，再把规范化 runtime attestation 绑定到唯一 turn。pin 后每次 reconcile、封存和 freshness 检查都会重算该证明。
 
-### Audited Agent Runtime Port：实验性执行边界
+### 应用层 Agent Run 契约
+
+Bridge 不要求所有后端伪装成同一种安全能力。应用层通过三个中立类型组合公共流程：
+
+- `AgentRunOutcome` 表示经验证的 `agent_response` 或 `candidate`；
+- `AgentRunExecutionPort` 统一 `launch` 与 `waitForOutcome`；
+- `ManagedAgentRunBackendPort` 增加 `prepare`、`cancel` 和
+  `verifyPromotionFreshness`，供 Mattermost 托管执行使用。
+
+Kandev 与 Local coordinator 都实现中立执行契约，Mattermost Run Service 只依赖
+托管后端。后端专属的安全状态机仍留在对应 integration 中；公共契约统一生命周期和
+结果形状，不把无法证明的能力改成可选布尔值，也不把“尽力停止”描述为“不可逆关闭”。
+
+### Audited Agent Runtime Port：严格实验执行边界
 
 `@gamestudioflow/agent-runtime` 定义 Runtime 中立的 prepare/bind/start/read/stop
 契约、权威 journal、mutation ledger、运行时 attestation 和不可逆停止证明。
@@ -57,6 +74,45 @@ byte-verified 非空 Candidate。当前结论是“私有单 Agent 功能可用�
 Worker Thread、确定性 provider 与受限 tracked-file broker，证明该边界能够独立
 生成严格 Candidate。它当前不接 Mattermost、真实 provider、OAuth 或生产 sandbox，
 只可从显式实验 CLI 启动；Kandev/Codex 仍是默认链路。
+
+`AuditedAgentRuntimePort` 是比应用层执行契约更强的保证等级，保持原约束不变。
+Kandev 当前由其 control plane 创建 worktree，没有完整权威 mutation ledger，
+`session.stop(force:true)` 也只能形成可复核的静止栅栏，不能提供不可恢复的关闭回执；
+因此 Kandev 不实现或模拟这个严格接口。Local reference runtime 只有在能够真实提供
+journal、ledger、attestation 和不可逆 stop receipt 时才使用它。
+
+### Bridge 源码边界
+
+```text
+apps/workflow-bridge/src/
+  application/agent-runs/
+    contracts.ts              AgentRunOutcome 与两级应用 Port
+    context.ts                冻结 Context 的公共构建规则
+    artifact-store.ts         内容寻址 Candidate 制品
+    workspace-boundary.ts     规范路径与 source/worktree 边界
+    git-worktree.ts           Host Git 公共检查
+  features/mattermost/
+    bot.ts                    WebSocket ingress 与 Thread reply
+    run-service.ts            只依赖 ManagedAgentRunBackendPort
+    config.ts                 Mattermost 环境配置
+    ...                       client、parser、store
+  integrations/kandev/
+    run-coordinator.ts        Kandev 专属 fail-closed 状态机
+    mattermost-backend.ts     Mattermost 托管后端实现
+    execution-supervisor.ts   重启恢复与未知启动 fencing
+    ...                       config、readiness、prompt、outcome
+  integrations/local-agent/
+    run-coordinator.ts        严格实验 Runtime 接入
+  cli/                        显式验证入口
+  config.ts                   兼容组合配置入口
+  index.ts                    依赖组合根
+  server.ts                   HTTP health/readiness/action 入口
+```
+
+`@gamestudioflow/kandev-adapter` 只包含 HTTP/WebSocket client、DTO、状态归一化和
+wire 校验，不引用 Kernel、Mattermost 或 Candidate 策略。Bridge 测试位于
+`apps/workflow-bridge/test/`，各 package 测试位于自身的 `test/`；不再用虚构的
+顶层 `tests/`、`mattermost-adapter` 或 `git-adapter` 描述当前仓库。
 
 ### Git/CI：产物和验证面
 
@@ -67,23 +123,29 @@ Git 保存代码、Diff、commit 与历史；CI 产生可信测试和构建结�
 | 链路 | Private Preview 状态 | 生产边界 |
 |---|---|---|
 | Mattermost → Bridge | leading mention、命令、身份/Channel allowlist、幂等与 Thread outbox 已实现 | 尚无多用户操作级 RBAC 和多实例 transport lease |
-| Bridge → Kandev/ACP | 固定 Kandev commit、structured Codex profile、普通 sandbox、唯一 turn 与权威回读已验证 | Task 内建 MCP 仍只能事后拒绝；ACP bridge 包缺少精确版本/制品 attestation |
+| Bridge → Kandev/ACP | 固定 Kandev commit、structured Codex profile、provider 上报的 model/mode runtime attestation、唯一 turn 与权威回读已验证 | Task 内建 MCP 仍只能事后拒绝；ACP bridge 包缺少精确版本/制品 attestation |
 | Candidate 封存 | 单次 stop、连续 worktree 指纹、host Git patch 与 freshness Gate 已实现 | Kandev 尚无不可逆 teardown receipt 或可校验的 ACP `session/close` 结果 |
 | Approval/Promotion | Mattermost Actor 可记录；缺少可信 CI 时稳定返回 `HOLD` | 可信 CI ingress、角色分离与 Git 托管写入适配器尚未实现 |
-| 实验 Runtime | Runtime 中立契约和确定性本地 reference runtime 已验证 | 不接 Mattermost、真实 provider、OAuth 或默认真实执行流量 |
+| 应用层 Runtime | 中立 outcome/execution/managed-backend 契约统一 Kandev、Local 与 Mattermost 调用形状 | 后端保证等级仍必须分别验证，不能仅凭统一接口推导 |
+| Strict Local Runtime | `AuditedAgentRuntimePort` 和确定性本地 reference runtime 已验证 | 不接 Mattermost、真实 provider、OAuth 或默认真实执行流量 |
 
 ## 目标核心流程
 
 ```text
 1. Mattermost 创建 Topic
 2. Bridge 创建 Proposal 并发布 ContextRevision
-3. Bridge 创建 Run，冻结 context_digest 与 evidence_policy
-4. Kandev 启动 Agent session/worktree
-5. Adapter 回读权威 turn/message 和 Git 状态
-6. 文本结果：final Agent text + clean worktree → Thread reply，无 Candidate
-7. 代码结果：verified Diff → Output/Candidate；Git/CI 提交可验证 Evidence
-8. Mattermost 用户审批代码候选，Gate 重新读取 current Context
-9. 原子 Promotion：PROMOTED / HOLD / REJECTED（只适用于 Candidate）
+3. 公共应用层创建 Run，冻结 context_digest 与 evidence_policy
+4. 选定 backend 准备并启动执行；Kandev 建立 Agent session/worktree
+5. Kandev backend 等待 provider baseline 与 live model/mode 连续两次一致，绑定 runtime attestation
+6. backend 回读权威 turn/message、活动状态和 Git 状态
+7. `AgentRunOutcome` 分流：
+   - final Agent text + clean worktree → `agent_response`，回 Thread，无 Candidate
+   - verified non-empty Diff → `candidate`，进入后端专属封存
+8. Kandev 候选只发送一次 `session.stop(force:true)`，只读轮询到
+   `CANCELLED`、Agent 不运行、唯一 pinned turn 且连续两次 Git 指纹一致
+9. Bridge 将补丁、manifest 与 seal receipt 写入 CAS/Output；Git/CI 可提交绑定 Evidence
+10. Mattermost 用户审批代码候选；Promotion 前调用 backend freshness 重验
+11. 原子 Promotion：PROMOTED / HOLD / REJECTED（只适用于 Candidate）
 ```
 
 当前 Private Preview 以 Mattermost 源 post/thread 创建并绑定 Run/Context；独立

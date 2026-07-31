@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import type {
   MattermostRunStore,
   MattermostStoredRun,
-} from "../application/mattermost-run-service.js";
+} from "./run-service.js";
 
 type SqlRow = Record<string, unknown>;
 

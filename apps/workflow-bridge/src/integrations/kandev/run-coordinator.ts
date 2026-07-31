@@ -1,8 +1,5 @@
 import {
-  accessSync,
-  constants as fsConstants,
   realpathSync,
-  statSync,
 } from "node:fs";
 import path from "node:path";
 
@@ -50,20 +47,29 @@ import {
   type NormalizedKandevEvent,
 } from "@gamestudioflow/kandev-adapter";
 
-import { ContentAddressedArtifactStore } from "../artifact-store.js";
+import type {
+  AgentRunExecutionPort,
+  AgentRunOutcome,
+  WaitForAgentRunOutcomeOptions,
+} from "../../application/agent-runs/contracts.js";
+import { ContentAddressedArtifactStore } from "../../application/agent-runs/artifact-store.js";
 import {
-  canonicalBridgeControlRoot,
   gitMetadataText,
+  HostGitWorktreeInspector,
   IsolatedGitView,
-} from "../isolated-git-view.js";
-import { buildPinnedRunPrompt } from "../pinned-prompt.js";
-import { extractFinalAgentOutcome } from "./m1-agent-outcome.js";
+  type AgentWorktreeInspector,
+  type LocalWorktreeSnapshot,
+} from "../../application/agent-runs/git-worktree.js";
+import type { AgentWorkspaceBoundary } from "../../application/agent-runs/workspace-boundary.js";
+import { buildPinnedRunPrompt } from "./prompt.js";
+import { extractFinalAgentOutcome } from "./outcome.js";
 
 const ADAPTER_ID = "kandev";
 const WORKTREE_EXECUTOR_ID = "exec-worktree";
 const FULL_GIT_OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const LAUNCH_SETUP_TIMEOUT_MS = 30_000;
 const LAUNCH_READINESS_POLL_MS = 100;
+const RUNTIME_ATTESTATION_VERSION = "2";
 const CANCELLATION_SETTLE_TIMEOUT_MS = 30_000;
 const UNKNOWN_LAUNCH_SETTLE_MS = 2_000;
 // Pinned Kandev can retain an accepted session.launch handler for up to 90s
@@ -177,7 +183,7 @@ export type KandevCoordinatorClient = Pick<
   | "subscribeTask"
 >;
 
-export interface LaunchM1RunInput {
+export interface LaunchKandevRunInput {
   readonly run: RunEnvelope;
   readonly workspaceId: string;
   readonly workflowId: string;
@@ -191,30 +197,14 @@ export interface LaunchM1RunInput {
   readonly deadlineAt?: string;
 }
 
-export interface LaunchedM1Run {
+export interface LaunchedKandevRun {
   readonly task: KandevTask;
   readonly launch: LaunchSessionResult;
   readonly agent: NegotiatedAgent;
   readonly execution: RunExecution;
 }
 
-export interface WaitForCandidateOptions {
-  readonly timeoutMs: number;
-  readonly pollIntervalMs?: number;
-}
-
-export type M1RunOutcome =
-  | {
-      readonly kind: "candidate";
-      readonly output: OutputEnvelope;
-    }
-  | {
-      readonly kind: "agent_response";
-      readonly output: OutputEnvelope;
-      readonly text: string;
-    };
-
-export interface M1RunCoordinatorOptions {
+export interface KandevRunCoordinatorOptions {
   /**
    * Digest of the neutral Kandev hidden task-mode prompt after replacing its
    * dynamic Task/Session IDs with the literal placeholders.
@@ -224,13 +214,13 @@ export interface M1RunCoordinatorOptions {
    * Host-side Git reader. Production uses the real worktree inspector; tests
    * may inject a deterministic implementation without weakening runtime checks.
    */
-  readonly worktreeInspector?: M1WorktreeInspector;
+  readonly worktreeInspector?: AgentWorktreeInspector;
   /**
    * Host filesystem boundary shared by the source repository and every
    * Kandev worktree. Production must supply the configured Agent Host root;
    * tests may inject a deterministic boundary for synthetic paths.
    */
-  readonly workspaceBoundary: M1WorkspaceBoundary;
+  readonly workspaceBoundary: AgentWorkspaceBoundary;
   /** @internal deterministic clock used by the unknown-start fence tests. */
   readonly unknownStartFenceClock?: M1UnknownStartFenceClock;
 }
@@ -238,160 +228,6 @@ export interface M1RunCoordinatorOptions {
 export interface M1UnknownStartFenceClock {
   now(): number;
   sleep(delayMs: number): Promise<void>;
-}
-
-export interface M1WorkspaceBoundary {
-  readonly root: string;
-  readonly controlRoot: string;
-  source(candidate: string): string;
-  preparedWorktree(candidate: string, expectedBaseCommit: string): string;
-}
-
-/**
- * Resolves source and prepared worktree paths against one explicit shared
- * Agent Host root. It rejects the root itself, sibling-prefix tricks,
- * symlink aliases, missing paths, and repositories whose Git top level is not
- * the exact path Kandev supplied.
- */
-export class HostAgentWorkspaceBoundary implements M1WorkspaceBoundary {
-  readonly root: string;
-  readonly controlRoot: string;
-
-  constructor(root: string, controlRoot: string) {
-    if (!path.isAbsolute(root)) {
-      throw new Error("M1 Agent workspace root must be an absolute path");
-    }
-    try {
-      this.root = realpathSync.native(root);
-      if (!statSync(this.root).isDirectory()) {
-        throw new Error("not a directory");
-      }
-      accessSync(
-        this.root,
-        fsConstants.R_OK | fsConstants.X_OK,
-      );
-    } catch {
-      throw new Error(
-        "M1 Agent workspace root must be an existing readable directory",
-      );
-    }
-    this.controlRoot = canonicalBridgeControlRoot(
-      controlRoot,
-      this.root,
-    );
-  }
-
-  source(candidate: string): string {
-    const canonical = this.#canonicalRepository(
-      candidate,
-      "source repository",
-    );
-    const view = new IsolatedGitView(
-      canonical,
-      this.root,
-      this.controlRoot,
-    );
-    try {
-      if (
-        !view.sourceIndexMatchesHead ||
-        view.text([
-          "status",
-          "--porcelain=v1",
-          "--untracked-files=all",
-          "--ignore-submodules=all",
-          "--no-renames",
-        ]) !== ""
-      ) {
-        throw new Error(
-          "M1 source repository must be clean before the Run starts",
-        );
-      }
-    } finally {
-      view.close();
-    }
-    return canonical;
-  }
-
-  preparedWorktree(
-    candidate: string,
-    expectedBaseCommit: string,
-  ): string {
-    const canonical = this.#canonicalRepository(
-      candidate,
-      "prepared worktree",
-    );
-    const view = new IsolatedGitView(
-      canonical,
-      this.root,
-      this.controlRoot,
-    );
-    try {
-      if (view.headCommit !== expectedBaseCommit) {
-        throw new Error(
-          "M1 prepared worktree HEAD does not match the frozen base commit",
-        );
-      }
-      if (
-        !view.sourceIndexMatchesHead ||
-        view.text([
-          "status",
-          "--porcelain=v1",
-          "--untracked-files=all",
-          "--ignore-submodules=all",
-          "--no-renames",
-        ]) !== ""
-      ) {
-        throw new Error(
-          "M1 prepared worktree must be clean before the Agent starts",
-        );
-      }
-    } finally {
-      view.close();
-    }
-    return canonical;
-  }
-
-  #canonicalRepository(candidate: string, label: string): string {
-    if (!path.isAbsolute(candidate)) {
-      throw new Error(`M1 ${label} path must be absolute`);
-    }
-    let canonical: string;
-    try {
-      canonical = realpathSync.native(candidate);
-      if (!statSync(canonical).isDirectory()) {
-        throw new Error("not a directory");
-      }
-      accessSync(
-        canonical,
-        fsConstants.R_OK | fsConstants.X_OK,
-      );
-    } catch {
-      throw new Error(`M1 ${label} must exist and be locally readable`);
-    }
-    if (path.resolve(candidate) !== canonical) {
-      throw new Error(`M1 ${label} must not use a symlink alias`);
-    }
-    const relative = path.relative(this.root, canonical);
-    if (
-      relative === "" ||
-      relative === ".." ||
-      relative.startsWith(`..${path.sep}`) ||
-      path.isAbsolute(relative)
-    ) {
-      throw new Error(
-        `M1 ${label} must be a strict descendant of AGENT_WORKSPACE_ROOT`,
-      );
-    }
-    const topLevel = realpathSync.native(
-      gitMetadataText(canonical, ["rev-parse", "--show-toplevel"]),
-    );
-    if (topLevel !== canonical) {
-      throw new Error(
-        `M1 ${label} must be the exact Git worktree top level`,
-      );
-    }
-    return canonical;
-  }
 }
 
 export class KandevRunDeadlineExceededError extends Error {
@@ -521,7 +357,7 @@ function agentControlPlaneDigest(
 
 function assertNeutralWorkflowStep(
   snapshot: KandevWorkflowSnapshot,
-  input: LaunchM1RunInput,
+  input: LaunchKandevRunInput,
 ): void {
   if (
     snapshot.workflow.id !== input.workflowId ||
@@ -566,7 +402,7 @@ function assertNeutralWorkflowStep(
 
 function assertSafeExecutorProfile(
   profile: KandevExecutorProfile,
-  input: LaunchM1RunInput,
+  input: LaunchKandevRunInput,
 ): void {
   if (
     profile.id !== input.executorProfileId ||
@@ -593,7 +429,7 @@ function assertSafeExecutorProfile(
 function assertSafeRepository(
   repository: KandevRepository,
   scripts: KandevRepositoryScriptPage,
-  input: LaunchM1RunInput,
+  input: LaunchKandevRunInput,
   repositoryId: string,
   sourcePath: string,
 ): void {
@@ -763,7 +599,7 @@ function taskMetadata(
 
 function authoritativeTaskRepositoryId(
   task: KandevTask,
-  input: LaunchM1RunInput,
+  input: LaunchKandevRunInput,
   prompt: string,
 ): string {
   if (
@@ -906,7 +742,7 @@ function assertSessionWorktreeConsistency(
   }
 }
 
-function assertWorktreeExecutor(input: LaunchM1RunInput): void {
+function assertWorktreeExecutor(input: LaunchKandevRunInput): void {
   if (input.executorId.trim() !== WORKTREE_EXECUTOR_ID) {
     throw new Error(
       `M1 requires the ${WORKTREE_EXECUTOR_ID} executor; refusing a direct local workspace`,
@@ -922,7 +758,7 @@ function assertWorktreeExecutor(input: LaunchM1RunInput): void {
 
 function canonicalSourceRepositories(
   repositories: readonly KandevTaskRepositoryInput[],
-  workspaceBoundary: M1WorkspaceBoundary,
+  workspaceBoundary: AgentWorkspaceBoundary,
 ): readonly KandevTaskRepositoryInput[] {
   const repository = repositories[0];
   if (repository === undefined || !nonEmpty(repository.localPath)) {
@@ -949,7 +785,7 @@ function assertIsolatedWorktrees(
   repositories: readonly KandevTaskRepositoryInput[],
   expectedRepositoryId: string,
   expectedBaseCommit: string,
-  workspaceBoundary: M1WorkspaceBoundary,
+  workspaceBoundary: AgentWorkspaceBoundary,
 ): readonly RunExecutionWorktree[] {
   const worktrees = worktreesFromSession(session);
   if (worktrees.length !== 1) {
@@ -1083,6 +919,17 @@ function requireOnlyJsonKeys(
 
 interface PromptProvenance {
   readonly rawPromptDigest: Sha256Digest;
+}
+
+interface ValidatedTurnRuntimeSnapshot {
+  readonly digest: Sha256Digest;
+  readonly selectedOptions: Readonly<Record<string, string>>;
+}
+
+interface AuditedRuntimeOption {
+  readonly category: string;
+  readonly type: "select";
+  readonly value: string;
 }
 
 function assertKandevRawPrompt(
@@ -1447,7 +1294,7 @@ function assertTurnRuntimeSnapshot(
   session: KandevSessionSnapshot,
   expected: ExpectedSessionBinding,
   expectedRuntimeDigest?: string,
-): Sha256Digest {
+): ValidatedTurnRuntimeSnapshot {
   const sessionOverrides = session.metadata?.runtime_config_overrides;
   if (
     sessionOverrides !== undefined &&
@@ -1477,11 +1324,6 @@ function assertTurnRuntimeSnapshot(
     snapshot.config_baseline,
     "Kandev target turn config_baseline",
   );
-  if (baseline.model !== undefined && baseline.model !== expected.model) {
-    throw new Error(
-      "Kandev target turn model differs from its provider baseline",
-    );
-  }
   const rawOptions = snapshot.config_options ?? [];
   if (!Array.isArray(rawOptions)) {
     throw new Error(
@@ -1489,6 +1331,7 @@ function assertTurnRuntimeSnapshot(
     );
   }
   const optionIds = new Set<string>();
+  const selectedOptions: Record<string, string> = {};
   for (const [index, rawOption] of rawOptions.entries()) {
     const option = jsonObject(
       rawOption,
@@ -1511,18 +1354,7 @@ function assertTurnRuntimeSnapshot(
       );
     }
     optionIds.add(option.id);
-    if (baseline[option.id] !== option.value) {
-      throw new Error(
-        "Kandev target turn config option differs from its write-once baseline",
-      );
-    }
-  }
-  for (const [key, value] of Object.entries(baseline)) {
-    if (key !== "model" && value !== "" && !optionIds.has(key)) {
-      throw new Error(
-        "Kandev target turn config baseline is missing its selected option",
-      );
-    }
+    selectedOptions[option.id] = option.value;
   }
   const digest = sha256Digest(snapshot);
   if (
@@ -1533,6 +1365,292 @@ function assertTurnRuntimeSnapshot(
       "Kandev target turn runtime snapshot changed after launch",
     );
   }
+  return { digest, selectedOptions };
+}
+
+function auditedRuntimeOptions(
+  model: string,
+): Readonly<Record<string, AuditedRuntimeOption>> {
+  return {
+    mode: { category: "mode", type: "select", value: "agent" },
+    collaboration_mode: {
+      category: "collaboration_mode",
+      type: "select",
+      value: "default",
+    },
+    model: { category: "model", type: "select", value: model },
+    reasoning_effort: {
+      category: "thought_level",
+      type: "select",
+      value: "medium",
+    },
+    "fast-mode": {
+      category: "model_config",
+      type: "select",
+      value: "off",
+    },
+  };
+}
+
+function unresolvedRuntimeAttestation(
+  strict: boolean,
+  message: string,
+): undefined {
+  if (strict) throw new Error(message);
+  return undefined;
+}
+
+function inspectRuntimeAttestation(
+  session: KandevSessionSnapshot,
+  turn: KandevTurn,
+  expected: ExpectedSessionBinding,
+  strict: boolean,
+  expectedDigest?: string,
+): Sha256Digest | undefined {
+  const turnRuntime = assertTurnRuntimeSnapshot(turn, session, expected);
+  const metadata = session.metadata;
+  if (metadata === undefined) {
+    return unresolvedRuntimeAttestation(
+      strict,
+      "Kandev provider runtime attestation is missing",
+    );
+  }
+  const rawBaseline = metadata.acp_config_baseline;
+  const rawRuntime = metadata.runtime_config;
+  const rawModelState = metadata.acp_model_state;
+  const rawSessionMode = metadata.session_mode;
+  if (
+    rawBaseline === undefined ||
+    rawRuntime === undefined ||
+    rawModelState === undefined ||
+    rawSessionMode === undefined
+  ) {
+    return unresolvedRuntimeAttestation(
+      strict,
+      "Kandev provider runtime attestation has not settled",
+    );
+  }
+
+  const audited = auditedRuntimeOptions(expected.model);
+  const auditedIds = Object.keys(audited).sort();
+  const baseline = stringMap(
+    rawBaseline,
+    "Kandev ACP config baseline",
+  );
+  const baselineIds = Object.keys(baseline).sort();
+  if (canonicalJson(baselineIds) !== canonicalJson(auditedIds)) {
+    if (baselineIds.some((id) => !Object.hasOwn(audited, id))) {
+      throw new Error("Kandev ACP config baseline contains unsupported options");
+    }
+    return unresolvedRuntimeAttestation(
+      strict,
+      "Kandev ACP config baseline is incomplete",
+    );
+  }
+
+  const runtime = jsonObject(rawRuntime, "Kandev runtime_config");
+  requireOnlyJsonKeys(
+    runtime,
+    ["model", "mode", "config_options"],
+    "Kandev runtime_config",
+  );
+  if (
+    typeof runtime.model !== "string" ||
+    runtime.model.trim() === "" ||
+    typeof runtime.mode !== "string" ||
+    runtime.mode.trim() === ""
+  ) {
+    throw new Error("Kandev runtime_config model and mode must be strings");
+  }
+  if (runtime.config_options === undefined) {
+    return unresolvedRuntimeAttestation(
+      strict,
+      "Kandev runtime_config selections are missing",
+    );
+  }
+  const runtimeSelections = stringMap(
+    runtime.config_options,
+    "Kandev runtime_config config_options",
+  );
+  const runtimeIds = Object.keys(runtimeSelections).sort();
+  if (canonicalJson(runtimeIds) !== canonicalJson(auditedIds)) {
+    if (runtimeIds.some((id) => !Object.hasOwn(audited, id))) {
+      throw new Error("Kandev runtime_config contains unsupported options");
+    }
+    return unresolvedRuntimeAttestation(
+      strict,
+      "Kandev runtime_config selections are incomplete",
+    );
+  }
+
+  const modelState = jsonObject(
+    rawModelState,
+    "Kandev acp_model_state",
+  );
+  requireOnlyJsonKeys(
+    modelState,
+    ["current_model_id", "models", "config_options"],
+    "Kandev acp_model_state",
+  );
+  if (
+    typeof modelState.current_model_id !== "string" ||
+    modelState.current_model_id.trim() === ""
+  ) {
+    throw new Error("Kandev ACP current model must be a non-empty string");
+  }
+  if (!Array.isArray(modelState.models)) {
+    throw new Error("Kandev ACP model catalog must be an array");
+  }
+  const modelIds = new Set<string>();
+  for (const [index, rawModel] of modelState.models.entries()) {
+    const model = jsonObject(
+      rawModel,
+      `Kandev ACP model catalog[${index}]`,
+    );
+    requireOnlyJsonKeys(
+      model,
+      ["model_id", "name", "description", "usage_multiplier"],
+      `Kandev ACP model catalog[${index}]`,
+    );
+    if (
+      typeof model.model_id !== "string" ||
+      model.model_id.trim() === "" ||
+      modelIds.has(model.model_id)
+    ) {
+      throw new Error("Kandev ACP model catalog contains invalid entries");
+    }
+    modelIds.add(model.model_id);
+  }
+  if (
+    !modelIds.has(expected.model) ||
+    !modelIds.has(baseline.model ?? "")
+  ) {
+    throw new Error(
+      "Kandev ACP model catalog does not cover requested and baseline models",
+    );
+  }
+  if (!Array.isArray(modelState.config_options)) {
+    throw new Error("Kandev ACP config options must be an array");
+  }
+  const providerSelections: Record<string, string> = {};
+  for (const [index, rawOption] of modelState.config_options.entries()) {
+    const option = jsonObject(
+      rawOption,
+      `Kandev ACP config option[${index}]`,
+    );
+    requireOnlyJsonKeys(
+      option,
+      [
+        "type",
+        "id",
+        "name",
+        "description",
+        "current_value",
+        "category",
+        "options",
+      ],
+      `Kandev ACP config option[${index}]`,
+    );
+    if (
+      typeof option.id !== "string" ||
+      option.id.trim() === "" ||
+      typeof option.type !== "string" ||
+      typeof option.category !== "string" ||
+      typeof option.current_value !== "string" ||
+      option.current_value.trim() === "" ||
+      Object.hasOwn(providerSelections, option.id)
+    ) {
+      throw new Error("Kandev ACP config options contain invalid entries");
+    }
+    const expectedOption = audited[option.id];
+    if (expectedOption === undefined) {
+      throw new Error(`Kandev ACP config option is unsupported: ${option.id}`);
+    }
+    if (
+      option.type !== expectedOption.type ||
+      option.category !== expectedOption.category ||
+      !Array.isArray(option.options)
+    ) {
+      throw new Error(`Kandev ACP config option shape is unsafe: ${option.id}`);
+    }
+    const values = new Set<string>();
+    for (const [valueIndex, rawValue] of option.options.entries()) {
+      const value = jsonObject(
+        rawValue,
+        `Kandev ACP config option ${option.id} value[${valueIndex}]`,
+      );
+      requireOnlyJsonKeys(
+        value,
+        ["value", "name", "description"],
+        `Kandev ACP config option ${option.id} value[${valueIndex}]`,
+      );
+      if (
+        typeof value.value !== "string" ||
+        value.value.trim() === "" ||
+        values.has(value.value)
+      ) {
+        throw new Error(
+          `Kandev ACP config option ${option.id} has invalid choices`,
+        );
+      }
+      values.add(value.value);
+    }
+    if (!values.has(option.current_value)) {
+      throw new Error(
+        `Kandev ACP config option ${option.id} selects an unknown value`,
+      );
+    }
+    providerSelections[option.id] = option.current_value;
+  }
+  const providerIds = Object.keys(providerSelections).sort();
+  if (canonicalJson(providerIds) !== canonicalJson(auditedIds)) {
+    return unresolvedRuntimeAttestation(
+      strict,
+      "Kandev ACP config options are incomplete",
+    );
+  }
+
+  const liveIsExpected = auditedIds.every((id) =>
+    runtimeSelections[id] === audited[id]?.value &&
+    providerSelections[id] === audited[id]?.value
+  );
+  const baselineIsAudited = auditedIds.every((id) =>
+    id === "model" || baseline[id] === audited[id]?.value
+  );
+  const turnSelectionsMatch = Object.entries(
+    turnRuntime.selectedOptions,
+  ).every(([id, value]) => providerSelections[id] === value);
+  if (
+    !liveIsExpected ||
+    !baselineIsAudited ||
+    runtime.model !== expected.model ||
+    runtime.mode !== "agent" ||
+    modelState.current_model_id !== expected.model ||
+    rawSessionMode !== "agent" ||
+    !turnSelectionsMatch
+  ) {
+    return unresolvedRuntimeAttestation(
+      strict,
+      "Kandev provider runtime has not converged to the frozen profile",
+    );
+  }
+
+  const digest = sha256Digest({
+    version: RUNTIME_ATTESTATION_VERSION,
+    agent_control_plane_digest: expected.agentControlPlaneDigest,
+    turn_runtime_digest: turnRuntime.digest,
+    model: expected.model,
+    mode: "agent",
+    provider_baseline: Object.fromEntries(
+      auditedIds.map((id) => [id, baseline[id]]),
+    ),
+    selections: Object.fromEntries(
+      auditedIds.map((id) => [id, providerSelections[id]]),
+    ),
+  });
+  if (expectedDigest !== undefined && digest !== expectedDigest) {
+    throw new Error("Kandev provider runtime attestation changed after launch");
+  }
   return digest;
 }
 
@@ -1541,7 +1659,7 @@ function inspectLaunchWorktrees(
   repositories: readonly KandevTaskRepositoryInput[],
   expectedRepositoryId: string,
   expectedBaseCommit: string,
-  workspaceBoundary: M1WorkspaceBoundary,
+  workspaceBoundary: AgentWorkspaceBoundary,
 ): readonly RunExecutionWorktree[] | undefined {
   if (session.worktrees.length === 0) {
     return undefined;
@@ -1624,7 +1742,7 @@ function inspectPreparedReadiness(
   sessionId: string,
   expected: ExpectedSessionBinding,
   repositories: readonly KandevTaskRepositoryInput[],
-  workspaceBoundary: M1WorkspaceBoundary,
+  workspaceBoundary: AgentWorkspaceBoundary,
 ): PreparedLaunchView | undefined {
   const { session } = view;
   if (session.id !== sessionId) {
@@ -1742,7 +1860,7 @@ async function waitForPreparedReadiness(
   sessionId: string,
   expected: ExpectedSessionBinding,
   repositories: readonly KandevTaskRepositoryInput[],
-  workspaceBoundary: M1WorkspaceBoundary,
+  workspaceBoundary: AgentWorkspaceBoundary,
   deadline: number,
 ): Promise<PreparedLaunchView> {
   for (;;) {
@@ -1807,9 +1925,19 @@ function requiredExecutionMetadata(
   return value;
 }
 
+function runtimeAttestationVersion(execution: RunExecution): 1 | 2 {
+  const version = execution.metadata?.runtime_attestation_version;
+  if (version === undefined) return 1;
+  if (version === RUNTIME_ATTESTATION_VERSION) return 2;
+  throw new Error("Run execution has an unsupported runtime attestation version");
+}
+
+type AgentProfileModelPolicy = "exact" | "runtime-attested";
+
 function assertAgentProfileSnapshot(
   session: KandevSessionSnapshot,
   expected: ExpectedSessionBinding,
+  modelPolicy: AgentProfileModelPolicy = "exact",
 ): void {
   const snapshot = session.agentProfileSnapshot;
   if (snapshot === undefined) {
@@ -1840,7 +1968,6 @@ function assertAgentProfileSnapshot(
     name: expected.agentProfileName,
     agent_id: expected.agentId,
     agent_name: expected.agentName,
-    model: expected.model,
     mode: "agent",
     auto_approve: false,
     dangerously_skip_permissions: false,
@@ -1861,6 +1988,15 @@ function assertAgentProfileSnapshot(
       "Kandev Session agent profile snapshot config_options is unsafe",
     );
   }
+  if (
+    typeof snapshot.model !== "string" ||
+    snapshot.model.trim() === "" ||
+    (modelPolicy === "exact" && snapshot.model !== expected.model)
+  ) {
+    throw new Error(
+      "Kandev Session agent profile snapshot model is unsafe or mismatched",
+    );
+  }
 }
 
 function inspectStartedReadiness(
@@ -1869,8 +2005,12 @@ function inspectStartedReadiness(
   expected: ExpectedSessionBinding,
 ): StartedLaunchView | undefined {
   const { session } = view;
-  assertPersistedSessionBinding(execution, session);
-  assertSessionConfiguration(session, expected);
+  const attestationVersion = runtimeAttestationVersion(execution);
+  assertPersistedSessionBinding(
+    execution,
+    session,
+    attestationVersion === 2 ? "runtime-attested" : "exact",
+  );
   if (view.turns.length === 0) {
     if (
       session.normalizedState === "failed" ||
@@ -1893,15 +2033,24 @@ function inspectStartedReadiness(
     undefined,
     expected.neutralKandevContextDigest,
   );
-  const runtimeDigest = assertTurnRuntimeSnapshot(
-    targetTurn,
-    session,
-    expected,
-  );
+  const runtimeDigest = attestationVersion === 2
+    ? inspectRuntimeAttestation(
+      session,
+      targetTurn,
+      expected,
+      false,
+    )
+    : assertTurnRuntimeSnapshot(targetTurn, session, expected).digest;
   if (!nonEmpty(session.agentExecutionId)) {
     throw new Error(
       "Kandev started Session is missing its agent execution ID",
     );
+  }
+  if (runtimeDigest === undefined) {
+    // session/new first reports provider defaults. The fixed Kandev version
+    // later persists SetModel/SetConfigOption convergence in session metadata.
+    // Do not pin the turn until that provider-reported state is complete.
+    return undefined;
   }
   return {
     view,
@@ -1918,6 +2067,7 @@ async function waitForStartedReadiness(
   expected: ExpectedSessionBinding,
   deadline: number,
 ): Promise<StartedLaunchView> {
+  let previousRuntimeDigest: string | undefined;
   for (;;) {
     const [page, view] = await Promise.all([
       client.listTaskSessions(expected.taskId),
@@ -1929,7 +2079,12 @@ async function waitForStartedReadiness(
     );
     const ready = inspectStartedReadiness(view, execution, expected);
     if (listed && ready !== undefined && Date.now() < deadline) {
-      return ready;
+      if (ready.runtimeDigest === previousRuntimeDigest) {
+        return ready;
+      }
+      previousRuntimeDigest = ready.runtimeDigest;
+    } else {
+      previousRuntimeDigest = undefined;
     }
     const remaining = deadline - Date.now();
     if (remaining <= 0) {
@@ -1946,6 +2101,7 @@ async function waitForStartedReadiness(
 function assertSessionConfiguration(
   session: KandevSessionSnapshot,
   expected: ExpectedSessionBinding,
+  modelPolicy: AgentProfileModelPolicy = "exact",
 ): void {
   if (session.taskId !== expected.taskId) {
     throw new Error("Kandev session is bound to an unexpected task");
@@ -1969,7 +2125,7 @@ function assertSessionConfiguration(
       "Kandev Session base commit does not match the frozen Context",
     );
   }
-  assertAgentProfileSnapshot(session, expected);
+  assertAgentProfileSnapshot(session, expected, modelPolicy);
 }
 
 function expectedSessionBindingFromExecution(
@@ -2034,6 +2190,7 @@ function expectedSessionBindingFromExecution(
 function assertPersistedSessionBinding(
   execution: RunExecution,
   session: KandevSessionSnapshot,
+  modelPolicy: AgentProfileModelPolicy = "exact",
 ): void {
   if (
     session.id !== execution.externalSessionId ||
@@ -2044,6 +2201,7 @@ function assertPersistedSessionBinding(
   assertSessionConfiguration(
     session,
     expectedSessionBindingFromExecution(execution),
+    modelPolicy,
   );
   const authoritativeWorktrees = worktreesFromSession(session);
   assertSessionWorktreeConsistency(session, authoritativeWorktrees);
@@ -2448,112 +2606,6 @@ function assertCompleteDiff(
   return diff;
 }
 
-export interface LocalWorktreeSnapshot {
-  readonly path: string;
-  readonly headCommit: string;
-  readonly statusBytes: Uint8Array;
-  readonly patchBytes: Uint8Array;
-  readonly fingerprint: string;
-}
-
-export interface M1WorktreeInspector {
-  snapshot(execution: RunExecution): LocalWorktreeSnapshot;
-}
-
-export class HostGitWorktreeInspector implements M1WorktreeInspector {
-  readonly #workspaceRoot: string;
-  readonly #controlRoot: string;
-
-  constructor(workspaceRoot: string, controlRoot: string) {
-    this.#workspaceRoot = workspaceRoot;
-    this.#controlRoot = controlRoot;
-  }
-
-  snapshot(execution: RunExecution): LocalWorktreeSnapshot {
-    return localWorktreeSnapshot(
-      execution,
-      this.#workspaceRoot,
-      this.#controlRoot,
-    );
-  }
-}
-
-function localWorktreeSnapshot(
-  execution: RunExecution,
-  workspaceRoot: string,
-  controlRoot: string,
-): LocalWorktreeSnapshot {
-  const configuredPath = execution.worktrees[0]?.path;
-  if (!nonEmpty(configuredPath)) {
-    throw new Error("M1 execution is missing its local worktree path");
-  }
-  let worktreePath: string;
-  try {
-    worktreePath = realpathSync.native(configuredPath);
-  } catch {
-    throw new Error(
-      "M1 requires the Kandev worktree to be readable on the Workflow Bridge host",
-    );
-  }
-  const view = new IsolatedGitView(
-    worktreePath,
-    workspaceRoot,
-    controlRoot,
-  );
-  try {
-    const statusBytes = view.bytes([
-      "status",
-      "--porcelain=v1",
-      "-z",
-      "--untracked-files=all",
-      "--ignore-submodules=all",
-      "--no-renames",
-    ]);
-    const statusRecords = Buffer.from(statusBytes)
-      .toString("utf8")
-      .split("\0")
-      .filter((record) => record.length > 0);
-    for (const record of statusRecords) {
-      const code = record.slice(0, 2);
-      if (code === "??") {
-        throw new Error(
-          "M1 candidate contains an untracked file omitted by the raw-byte host patch; commit it or modify only tracked files",
-        );
-      }
-    }
-    const headCommit = view.headCommit;
-    const baseCommit = requiredExecutionMetadata(
-      execution,
-      "expected_base_commit",
-    );
-    const patchBytes = view.bytes([
-      "diff",
-      "--no-ext-diff",
-      "--no-textconv",
-      "--binary",
-      "--full-index",
-      "--ignore-submodules=all",
-      "--no-renames",
-      baseCommit,
-      "--",
-    ]);
-    return {
-      path: worktreePath,
-      headCommit,
-      statusBytes,
-      patchBytes,
-      fingerprint: sha256Digest({
-        head_commit: headCommit,
-        source_index_digest: view.sourceIndexDigest,
-        status_digest: sha256Digest(statusBytes),
-        patch_digest: sha256Digest(patchBytes),
-      }),
-    };
-  } finally {
-    view.close();
-  }
-}
-
 function candidateFingerprint(
   execution: RunExecution,
   view: AuthoritativeSessionView,
@@ -2585,7 +2637,12 @@ function candidateProvenanceFingerprint(
   view: AuthoritativeSessionView,
 ): string {
   const targetTurnId = executionTargetTurnId(execution);
-  assertPersistedSessionBinding(execution, view.session);
+  const attestationVersion = runtimeAttestationVersion(execution);
+  assertPersistedSessionBinding(
+    execution,
+    view.session,
+    attestationVersion === 2 ? "runtime-attested" : "exact",
+  );
   assertPinnedTurnSet(view.turns, targetTurnId);
   assertPinnedPromptMessage(
     view.messages,
@@ -2601,12 +2658,23 @@ function candidateProvenanceFingerprint(
   if (targetTurn === undefined) {
     throw new Error("Kandev target turn is missing");
   }
-  assertTurnRuntimeSnapshot(
-    targetTurn,
-    view.session,
-    expectedSessionBindingFromExecution(execution),
-    execution.externalRuntimeDigest,
-  );
+  const expected = expectedSessionBindingFromExecution(execution);
+  if (attestationVersion === 2) {
+    inspectRuntimeAttestation(
+      view.session,
+      targetTurn,
+      expected,
+      true,
+      execution.externalRuntimeDigest,
+    );
+  } else {
+    assertTurnRuntimeSnapshot(
+      targetTurn,
+      view.session,
+      expected,
+      execution.externalRuntimeDigest,
+    );
+  }
   assertMessagesTargetTurn(view.messages, targetTurnId);
   assertNoKandevBuiltInToolUse(view.messages);
   return sha256Digest({
@@ -2696,7 +2764,7 @@ function assertExistingOutputBinding(
   }
 }
 
-function outcomeFromOutput(output: OutputEnvelope): M1RunOutcome {
+function outcomeFromOutput(output: OutputEnvelope): AgentRunOutcome {
   const kind = output.metadata?.outcome_kind;
   if (kind === undefined || kind === "candidate") {
     return { kind: "candidate", output };
@@ -2854,20 +2922,23 @@ function candidateManifest(
   };
 }
 
-export class M1RunCoordinator {
+export class KandevRunCoordinator implements AgentRunExecutionPort<
+  LaunchKandevRunInput,
+  LaunchedKandevRun
+> {
   readonly #kernel: CandidateKernelPort;
   readonly #client: KandevCoordinatorClient;
   readonly #artifacts: ContentAddressedArtifactStore;
   readonly #neutralKandevContextDigest: Sha256Digest;
-  readonly #worktreeInspector: M1WorktreeInspector;
-  readonly #workspaceBoundary: M1WorkspaceBoundary;
+  readonly #worktreeInspector: AgentWorktreeInspector;
+  readonly #workspaceBoundary: AgentWorkspaceBoundary;
   readonly #unknownStartFenceClock: M1UnknownStartFenceClock;
 
   constructor(
     kernel: CandidateKernelPort,
     client: KandevCoordinatorClient,
     artifacts: ContentAddressedArtifactStore,
-    options: M1RunCoordinatorOptions,
+    options: KandevRunCoordinatorOptions,
   ) {
     this.#kernel = kernel;
     this.#client = client;
@@ -2898,7 +2969,7 @@ export class M1RunCoordinator {
     }
   }
 
-  async launch(input: LaunchM1RunInput): Promise<LaunchedM1Run> {
+  async launch(input: LaunchKandevRunInput): Promise<LaunchedKandevRun> {
     const run = assertAuthoritativeRun(this.#kernel, input.run);
     if (run.agent.adapterId !== ADAPTER_ID) {
       throw new Error(`Unsupported adapter: ${run.agent.adapterId}`);
@@ -3127,6 +3198,7 @@ export class M1RunCoordinator {
           expected_workflow_step_id: input.workflowStepId,
           expected_kandev_context_template_digest:
             this.#neutralKandevContextDigest,
+          runtime_attestation_version: RUNTIME_ATTESTATION_VERSION,
           source_path: sourcePath,
         },
       });
@@ -3249,7 +3321,12 @@ export class M1RunCoordinator {
       ]);
       assertTaskSessionPage(page, execution.externalSessionId);
       const { session } = view;
-      assertPersistedSessionBinding(execution, session);
+      const attestationVersion = runtimeAttestationVersion(execution);
+      assertPersistedSessionBinding(
+        execution,
+        session,
+        attestationVersion === 2 ? "runtime-attested" : "exact",
+      );
       assertPinnedTurnSet(
         view.turns,
         executionTargetTurnId(execution),
@@ -3267,12 +3344,22 @@ export class M1RunCoordinator {
       if (targetTurn === undefined) {
         throw new Error("Kandev target turn is missing");
       }
-      assertTurnRuntimeSnapshot(
-        targetTurn,
-        session,
-        expected,
-        execution.externalRuntimeDigest,
-      );
+      if (attestationVersion === 2) {
+        inspectRuntimeAttestation(
+          session,
+          targetTurn,
+          expected,
+          true,
+          execution.externalRuntimeDigest,
+        );
+      } else {
+        assertTurnRuntimeSnapshot(
+          targetTurn,
+          session,
+          expected,
+          execution.externalRuntimeDigest,
+        );
+      }
       if (existingOutput !== undefined) {
         const [local, status] = await Promise.all([
           Promise.resolve(this.#worktreeInspector.snapshot(execution)),
@@ -3319,7 +3406,7 @@ export class M1RunCoordinator {
     }
   }
 
-  async collectOutcome(run: RunEnvelope): Promise<M1RunOutcome> {
+  async collectOutcome(run: RunEnvelope): Promise<AgentRunOutcome> {
     return this.#collectOutcome(run, () => false);
   }
 
@@ -3450,7 +3537,7 @@ export class M1RunCoordinator {
     suppliedRun: RunEnvelope,
     shouldAbort: () => boolean,
     notAfter?: string,
-  ): Promise<M1RunOutcome> {
+  ): Promise<AgentRunOutcome> {
     const run = assertAuthoritativeRun(this.#kernel, suppliedRun);
     const execution = await this.reconcile(run.runId);
     if (execution.state !== "CANDIDATE_READY") {
@@ -3685,8 +3772,8 @@ export class M1RunCoordinator {
 
   async waitForOutcome(
     run: RunEnvelope,
-    options: WaitForCandidateOptions,
-  ): Promise<M1RunOutcome> {
+    options: WaitForAgentRunOutcomeOptions,
+  ): Promise<AgentRunOutcome> {
     if (!Number.isSafeInteger(options.timeoutMs) || options.timeoutMs < 1) {
       throw new Error("timeoutMs must be a positive integer");
     }
@@ -3731,7 +3818,7 @@ export class M1RunCoordinator {
       throw new KandevRunDeadlineExceededError(run.runId);
     }
 
-    return new Promise<M1RunOutcome>((resolve, reject) => {
+    return new Promise<AgentRunOutcome>((resolve, reject) => {
       let settled = false;
       let reconciling = false;
       let deadlineTriggered = false;
@@ -3746,8 +3833,8 @@ export class M1RunCoordinator {
       };
 
       const finish = (
-        callback: (value: M1RunOutcome) => void,
-        value: M1RunOutcome,
+        callback: (value: AgentRunOutcome) => void,
+        value: AgentRunOutcome,
       ): void => {
         if (settled) return;
         settled = true;
@@ -3818,7 +3905,7 @@ export class M1RunCoordinator {
 
   async waitForCandidate(
     run: RunEnvelope,
-    options: WaitForCandidateOptions,
+    options: WaitForAgentRunOutcomeOptions,
   ): Promise<OutputEnvelope> {
     const outcome = await this.waitForOutcome(run, options);
     if (outcome.kind !== "candidate") {

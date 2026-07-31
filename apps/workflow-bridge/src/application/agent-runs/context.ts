@@ -3,9 +3,9 @@ import {
   type ContextManifest,
 } from "@gamestudioflow/protocol";
 
-import { IsolatedGitView } from "../isolated-git-view.js";
+import { IsolatedGitView } from "./git-worktree.js";
 
-export interface M1ContextManifestInput {
+export interface AgentRunContextManifestInput {
   readonly proposalId: string;
   readonly title: string;
   readonly instruction: string;
@@ -15,8 +15,8 @@ export interface M1ContextManifestInput {
 }
 
 /** Build the frozen single-repository M1 Context used by every entrypoint. */
-export function createM1ContextManifest(
-  input: M1ContextManifestInput,
+export function createAgentRunContextManifest(
+  input: AgentRunContextManifestInput,
   workspaceRoot: string,
   controlRoot: string,
 ): ContextManifest {
