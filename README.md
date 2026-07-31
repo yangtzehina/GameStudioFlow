@@ -8,6 +8,9 @@ GameStudioFlow 的愿景是最大化地释放人的创造力。它希望把重�
 
 项目当前处于早期搭建阶段，目标不是重做聊天系统或 Agent Runtime，而是提供一个小而可靠的 `workflow-bridge`：
 
+当前交付级别是 **Kandev + ACP Private Preview**：真实 Codex/Seatbelt 链路已在
+可信单用户、loopback 部署中验证；它不是多用户生产就绪声明。
+
 ```text
 Mattermost Topic / Thread
           │
@@ -17,7 +20,8 @@ GameStudioFlow workflow-bridge
           │
           ▼
        Kandev
-  Codex · Claude Code · Kimi · Pi · …
+  Codex via ACP（当前验证）
+  其他 Agent（后续适配）
           │
           ▼
        Git / CI
@@ -44,6 +48,8 @@ apps/
 packages/
   protocol/              跨系统协议与 JSON Schema
   context-kernel/        Context、Evidence、Promotion Gate
+  agent-runtime/         Runtime 中立审计契约（实验）
+  local-agent-runtime/   SQLite/Worker 确定性参考实现（实验）
   mattermost-adapter/    Mattermost Bot/Webhook 接入
   kandev-adapter/        Kandev Task/Session/Event 接入
   git-adapter/           Git 与 CI Evidence 接入
@@ -55,26 +61,35 @@ tests/                   Contract、Integration 与 E2E 测试
 
 Mattermost 和 Kandev 是独立部署的外部服务。本项目不会复制、vendor 或链接它们的源码；集成通过 HTTP、WebSocket、Webhook 等公开接口完成。
 
-## 第一阶段闭环
+## 第一阶段目标闭环
 
 第一版只验证一条真实路径：
 
 1. 在 Mattermost Topic 中创建 Proposal。
 2. 发布不可变 Context revision。
 3. 通过 Kandev 启动一个真实 Agent。
-4. 收集输出、Git commit 和测试 Evidence。
+4. 收集输出、Git patch/commit 和测试 Evidence。
 5. 修改 Context，验证旧 Run 无法 Promotion。
 6. 对当前候选执行人工审批与原子 Promotion。
 
+Private Preview 当前由 Mattermost 源 post/thread 直接冻结 Run/Context 并保存绑定；
+独立 Topic ↔ Proposal 策划版本流仍是后续能力，不能从上述目标流程推断为已经实现。
+
 M0 的 Context Kernel 已完成首个可运行版本。M1 已实现 Kandev Adapter、执行投影、
 原始 prompt/runtime/turn 冻结、宿主机 Git 候选补丁、恢复监督器和 fail-closed
-Gate，并有自动化覆盖。当前增量只补上了最核心的 source/worktree 真实路径、
-Git 基线与隔离校验；它仍是安全基础，不是可生产发布。真实
-Kandev/Codex 探针已经建立 Task、Session、独立 worktree 与冻结 Context 的绑定，
-当前虚拟机却不能创建 Codex 所需的嵌套 Linux sandbox/host-proxy bridge，因此
-“真实 Agent 修改仓库”仍未完成。实机证据和剩余信任边界见
-[M1 Runtime Probe](docs/evidence/m1-runtime-probe.md) 与
+Gate，并有自动化覆盖。2026-07-30 已在 Apple Silicon Mac 上以原生 Kandev、
+Codex Seatbelt sandbox 和 Docker Desktop Bridge 完成真实代码修改，并封存两个
+`bytes_verified=1` 的非空 Candidate；这满足私有单 Agent 的功能验证，不代表
+多用户生产边界已经闭合。实机证据和剩余信任边界见
+[M1 Mac 原生验证](docs/evidence/m1-macos-native-validation.md)、
+[历史 Linux VM Runtime Probe](docs/evidence/m1-runtime-probe.md) 与
 [M1 Kandev 契约](docs/m1-kandev-contract.md)。
+
+仓库另含一个不接真实模型、不接 Mattermost 的 CodeAlta 式自研 Runtime P0。
+它已经验证 Runtime 中立契约、受限工具、可恢复 journal 和严格 Candidate 封存，
+用于判断长期自研成本，不替换当前 Kandev/Codex 默认链路。实现与 Pi、Kandev ACP
+夹具的冻结对照见[决策报告](docs/evidence/agent-runtime-spike.md)和
+[浏览器架构图](docs/evidence/agent-runtime-spike.html)。
 
 ## 开发
 
@@ -85,6 +100,11 @@ npm install
 npm run check
 npm run build
 ```
+
+可选的 `benchmark:agent-runtime` 需要显式提供已构建的 Pi 与 Kandev checkout 路径；
+它运行 10 次 cold、30 次 warm 的确定性 text/edit workload
+和 5 次 fault fixture；它不调用模型，也不能用于比较 Codex、Claude 或 Kimi 的质量。
+完整命令见 [Benchmark 说明](benchmarks/agent-runtime-spike/README.md)。
 
 测试覆盖协议与 Schema、Context Kernel 事务、Kandev 契约、Bridge
 协调器、候选制品和失败关闭路径；测试数量由测试运行器输出，不在文档中维护一个
@@ -101,8 +121,18 @@ Kandev worktree；source repository 与 worktree 都必须位于同一个窄的
 database、master key 或 Agent 凭据。Bridge 使用容器私有 control volume 中的
 Git metadata 读取 raw-byte 状态与补丁，安全检查真实 index conflict，且不执行
 仓库配置的 filter、fsmonitor、textconv 或外部 diff。
-它不会启用 auto-approve 或 full access，也不会自动 Promotion；可信 CI、
-Mattermost 认证审批和 outbox 投递仍属于后续里程碑。
+它不会启用 auto-approve 或 full access，也不会自动 Promotion。Mattermost Bot、
+认证审批和回复 outbox 已进入 M2 最小闭环；可信 CI Evidence ingress 仍属于后续
+里程碑，因此当前 Promotion 的预期结果是 `HOLD`。
+
+Mattermost 中，以 `@gamestudioflow-agent` 开头的非空自由文本会立即启动一个仓库绑定、
+沙箱受限的 Kandev/Codex Agent Turn，不再创建 Draft 或等待按钮确认。Bridge 不预判
+它是问答还是编码：Codex 可以直接给出最终文本，或在隔离 worktree 中执行任务；只有
+经权威 Session/turn/message 与 Git 检查确认存在非空修改时，结果才进入现有
+Candidate Gate。纯文本结果直接回到原 Thread，不生成 Candidate。确定性
+`run/status/cancel/candidate/approve/promote` 命令保持不变，其中显式 `run` 继续采用
+严格的代码 Candidate 契约。旧版本已经发出的 Draft 卡片仍可通过兼容 action 端点
+完成一次确认或取消，但系统不会再生成新卡片。
 
 提交代码前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)。安全问题请按 [SECURITY.md](SECURITY.md) 私下报告。
 
@@ -123,10 +153,12 @@ external-execution projections, idempotent external-event ingestion, and
 atomic promotion. The M1 safety foundation pins the raw Kandev prompt, runtime,
 turn, worktree, and host-generated Git patch and adds restart recovery. The
 current increment adds a canonical source/worktree boundary and isolates host
-Git inspection from repository-controlled helpers. It is not production-ready:
-a successful code-changing Codex slice still requires a Linux host capable of
-running Codex's normal sandbox, and Kandev still needs either a restricted M1
-task-MCP mode or a trusted single-user control plane. Trusted CI provenance,
-authenticated approvals, and outbox delivery remain later milestones.
+Git inspection from repository-controlled helpers. An Apple Silicon Mac has
+completed code-changing slices with native Codex Seatbelt and byte-verified
+Candidates; Linux `workspace-write` is now a portability target, not a cloud or
+deployment prerequisite. Mattermost authenticated Approval and reply outbox are
+part of the M2 minimum loop. The remaining production boundaries include
+trusted CI provenance, restricted Kandev Task MCP capability, irreversible
+teardown, runtime attestation, and multi-instance ownership leases.
 
 GameStudioFlow is licensed under MIT. External services and tools retain their own licenses and terms.

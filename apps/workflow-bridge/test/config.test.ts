@@ -66,6 +66,88 @@ test("loads Kandev authentication and artifact settings without placing secrets 
   assert.equal(config.kandevUrl.href, "https://kandev.example.com/");
 });
 
+test("loads an optional fail-closed Mattermost bot configuration", () => {
+  const allowedUserId = "a".repeat(26);
+  const allowedChannelId = "b".repeat(26);
+  const repository = path.join(EXISTING_WORKSPACE_ROOT, "src");
+  const config = loadConfig({
+    AGENT_WORKSPACE_ROOT: EXISTING_WORKSPACE_ROOT,
+    BRIDGE_CONTROL_ROOT,
+    DATABASE_PATH: "/tmp/workflow-bridge.sqlite",
+    KANDEV_AGENT_PROFILE_ID: "profile-codex-safe",
+    KANDEV_EXECUTOR_ID: "exec-worktree",
+    KANDEV_EXECUTOR_PROFILE_ID: "executor-profile-safe",
+    KANDEV_URL: "http://kandev.internal:8080",
+    KANDEV_WORKFLOW_ID: "workflow-safe",
+    KANDEV_WORKFLOW_STEP_ID: "workflow-step-safe",
+    KANDEV_WORKSPACE_ID: "workspace-safe",
+    MATTERMOST_ACTION_SECRET: "s".repeat(32),
+    MATTERMOST_ACTION_URL: "http://workflow-bridge:8787/mattermost/actions",
+    MATTERMOST_ALLOWED_CHANNEL_IDS: allowedChannelId,
+    MATTERMOST_ALLOWED_USER_IDS: allowedUserId,
+    MATTERMOST_BOT_TOKEN: "bot-token-secret",
+    MATTERMOST_BOT_USERNAME: "gamestudioflow-agent",
+    MATTERMOST_MAX_CONCURRENT_RUNS: "2",
+    MATTERMOST_REPOSITORIES_JSON: JSON.stringify({ game: repository }),
+    MATTERMOST_RUN_TIMEOUT_MS: "120000",
+    MATTERMOST_URL: "https://chat.example.com",
+  });
+
+  assert.deepEqual(config.mattermostBot, {
+    token: "bot-token-secret",
+    username: "gamestudioflow-agent",
+    actionUrl: new URL("http://workflow-bridge:8787/mattermost/actions"),
+    actionSecret: "s".repeat(32),
+    allowedUserIds: [allowedUserId],
+    allowedChannelIds: [allowedChannelId],
+    repositories: [{
+      alias: "game",
+      path: realpathSync.native(repository),
+    }],
+    workspaceId: "workspace-safe",
+    workflowId: "workflow-safe",
+    workflowStepId: "workflow-step-safe",
+    executorId: "exec-worktree",
+    executorProfileId: "executor-profile-safe",
+    runTimeoutMs: 120_000,
+    maxConcurrentRuns: 2,
+  });
+});
+
+test("keeps Mattermost mutation integration disabled without a bot token", () => {
+  const config = loadConfig({
+    AGENT_WORKSPACE_ROOT: EXISTING_WORKSPACE_ROOT,
+    BRIDGE_CONTROL_ROOT,
+    DATABASE_PATH: "/tmp/workflow-bridge.sqlite",
+    KANDEV_AGENT_PROFILE_ID: "profile-codex-safe",
+    KANDEV_URL: "http://kandev.internal:8080",
+    MATTERMOST_URL: "https://chat.example.com",
+  });
+
+  assert.equal(config.mattermostBot, undefined);
+});
+
+test("rejects partial or unsafe Mattermost bot configuration", () => {
+  const base = {
+    AGENT_WORKSPACE_ROOT: EXISTING_WORKSPACE_ROOT,
+    BRIDGE_CONTROL_ROOT,
+    DATABASE_PATH: "/tmp/workflow-bridge.sqlite",
+    KANDEV_AGENT_PROFILE_ID: "profile-codex-safe",
+    KANDEV_URL: "http://kandev.internal:8080",
+    MATTERMOST_BOT_TOKEN: "bot-token-secret",
+    MATTERMOST_URL: "https://chat.example.com",
+  };
+  assert.throws(() => loadConfig(base), /MATTERMOST_ACTION_URL is required/);
+  assert.throws(
+    () => loadConfig({
+      ...base,
+      MATTERMOST_ACTION_URL: "http://workflow-bridge:8787/mattermost/actions",
+      MATTERMOST_ACTION_SECRET: "too-short",
+    }),
+    /MATTERMOST_ACTION_SECRET must contain at least 32 characters/,
+  );
+});
+
 test("loads the M1 slice configuration without Mattermost", () => {
   const config = loadM1SliceConfig({
     AGENT_WORKSPACE_ROOT: EXISTING_WORKSPACE_ROOT,

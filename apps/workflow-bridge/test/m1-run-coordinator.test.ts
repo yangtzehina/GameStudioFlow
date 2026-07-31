@@ -26,16 +26,19 @@ import {
 } from "@gamestudioflow/protocol";
 import type {
   CreateTaskInput,
+  KandevDiffFile,
   KandevMessage,
   KandevMcpServerSafety,
   KandevNotificationListener,
   KandevSessionSnapshot,
   KandevTask,
+  KandevTaskSessionStatus,
   KandevTurn,
   LaunchSessionInput,
   LaunchSessionResult,
   NegotiatedAgent,
   NormalizedKandevEvent,
+  StopSessionOptions,
 } from "@gamestudioflow/kandev-adapter";
 
 import {
@@ -45,6 +48,7 @@ import {
   KandevRunDeadlineExceededError,
   M1RunCoordinator,
   type M1WorkspaceBoundary,
+  type M1WorktreeInspector,
   type KandevCoordinatorClient,
 } from "../src/application/m1-run-coordinator.ts";
 import { ContentAddressedArtifactStore } from "../src/artifact-store.ts";
@@ -56,6 +60,7 @@ const WORKTREE_EXECUTION = {
 const BASE_COMMIT = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const HEAD_COMMIT = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const SOURCE_REPOSITORY_PATH = realpathSync.native(process.cwd());
+const CANONICAL_TEMP_DIRECTORY = realpathSync.native(tmpdir());
 const TEST_NEUTRAL_KANDEV_CONTEXT = [
   "KANDEV MCP TOOLS",
   "Kandev Task ID: {task_id}",
@@ -82,7 +87,7 @@ test("pins the TrimSpace-normalized hidden prompt at the audited Kandev commit",
 
 test("Agent workspace boundary rejects escapes and verifies a clean prepared worktree", () => {
   const directory = mkdtempSync(
-    path.join(tmpdir(), "gameflow-m1-boundary-"),
+    path.join(CANONICAL_TEMP_DIRECTORY, "gameflow-m1-boundary-"),
   );
   const controlRoot = createBridgeControlRoot();
   const root = path.join(directory, "agent");
@@ -209,7 +214,7 @@ test("Agent workspace boundary rejects escapes and verifies a clean prepared wor
 
 test("Agent workspace boundary rejects an otherwise-clean staged-only index", () => {
   const root = mkdtempSync(
-    path.join(tmpdir(), "gameflow-m1-staged-index-"),
+    path.join(CANONICAL_TEMP_DIRECTORY, "gameflow-m1-staged-index-"),
   );
   const controlRoot = createBridgeControlRoot();
   const repository = path.join(root, "repository");
@@ -276,7 +281,9 @@ test("Agent workspace boundary rejects an otherwise-clean staged-only index", ()
 });
 
 test("host Git inspector isolates repository helpers and rejects untracked files", () => {
-  const root = mkdtempSync(path.join(tmpdir(), "gameflow-m1-git-"));
+  const root = mkdtempSync(
+    path.join(CANONICAL_TEMP_DIRECTORY, "gameflow-m1-git-"),
+  );
   const controlRoot = createBridgeControlRoot();
   const directory = path.join(root, "repository");
   try {
@@ -399,7 +406,7 @@ test("host Git inspector isolates repository helpers and rejects untracked files
 
 test("host Git inspector rejects the linked worktree's real unmerged index", () => {
   const root = mkdtempSync(
-    path.join(tmpdir(), "gameflow-m1-conflict-"),
+    path.join(CANONICAL_TEMP_DIRECTORY, "gameflow-m1-conflict-"),
   );
   const controlRoot = createBridgeControlRoot();
   const source = path.join(root, "source");
@@ -654,6 +661,25 @@ function initialUserMessage(content: string): KandevMessage {
   };
 }
 
+function finalAgentMessage(
+  content: string,
+  overrides: Partial<KandevMessage> = {},
+): KandevMessage {
+  return {
+    id: "agent-final-message-1",
+    sessionId: "session-1",
+    taskId: "task-1",
+    turnId: "turn-1",
+    authorType: "agent",
+    type: "message",
+    content,
+    requestsInput: false,
+    createdAt: "2026-07-28T12:00:02.000Z",
+    updatedAt: "2026-07-28T12:00:02.000Z",
+    ...overrides,
+  };
+}
+
 function preparedSession(
   source: KandevSessionSnapshot = runningSession(),
 ): KandevSessionSnapshot {
@@ -674,9 +700,11 @@ function preparedSession(
 class FakeKandevClient implements KandevCoordinatorClient {
   session = runningSession();
   sessionSnapshots: KandevSessionSnapshot[] = [];
+  taskSessionStatusSnapshots: KandevTaskSessionStatus[] = [];
   taskSessionSnapshots: Array<readonly KandevSessionSnapshot[]> = [];
   turnSnapshots: Array<readonly KandevTurn[]> = [];
   getSessionCalls = 0;
+  getTaskSessionStatusCalls = 0;
   listTaskSessionsCalls = 0;
   turn = runningTurn();
   extraTurns: readonly KandevTurn[] = [];
@@ -730,6 +758,17 @@ class FakeKandevClient implements KandevCoordinatorClient {
     readonly updatedAt: string;
   }[] = [];
   diffBaseCommit = BASE_COMMIT;
+  diffHeadCommit = HEAD_COMMIT;
+  diffTotalCommits = 0;
+  diffFiles: Readonly<Record<string, KandevDiffFile>> = {
+    "src/combat.js": {
+      status: "modified",
+      staged: false,
+      additions: 8,
+      deletions: 0,
+      diff: "@@ -1 +1 @@\n-old\n+new",
+    },
+  };
   diffSessionId?: string;
   onCumulativeDiff?: () => void;
   subscribeSessionError?: Error;
@@ -752,6 +791,15 @@ class FakeKandevClient implements KandevCoordinatorClient {
   sessionStarted = false;
   cancelCalls = 0;
   stopCalls = 0;
+  isAgentRunning = true;
+  stopSessionConverges = true;
+  stopSessionError?: Error;
+  onCancelTurn?: (client: FakeKandevClient) => void;
+  onStopSession?: (call: number, client: FakeKandevClient) => void;
+  readonly stopRequests: Array<{
+    readonly sessionId: string;
+    readonly options: StopSessionOptions;
+  }> = [];
 
   async connect(): Promise<void> {}
 
@@ -1017,6 +1065,23 @@ class FakeKandevClient implements KandevCoordinatorClient {
     return this.sessionStarted ? this.session : preparedSession(this.session);
   }
 
+  async getTaskSessionStatus(
+    taskId: string,
+    sessionId: string,
+  ): Promise<KandevTaskSessionStatus> {
+    this.getTaskSessionStatusCalls += 1;
+    const snapshot = this.taskSessionStatusSnapshots.shift();
+    if (snapshot !== undefined) return snapshot;
+    return {
+      taskId,
+      sessionId,
+      state: this.session.state,
+      normalizedState: this.session.normalizedState,
+      isAgentRunning: this.isAgentRunning,
+      updatedAt: this.session.updatedAt,
+    };
+  }
+
   async getSessionTurns(): Promise<{
     readonly turns: readonly KandevTurn[];
     readonly total: number;
@@ -1049,25 +1114,9 @@ class FakeKandevClient implements KandevCoordinatorClient {
     };
   }
 
-  async cumulativeDiff(): Promise<{
-    readonly sessionId: string;
-    readonly ready: true;
-    readonly cumulativeDiff: {
-      readonly success: true;
-      readonly baseCommit: string;
-      readonly headCommit: string;
-      readonly totalCommits: number;
-      readonly files: {
-        readonly "src/combat.js": {
-          readonly status: "modified";
-          readonly staged: false;
-          readonly additions: number;
-          readonly deletions: number;
-          readonly diff: string;
-        };
-      };
-    };
-  }> {
+  async cumulativeDiff(): ReturnType<
+    KandevCoordinatorClient["cumulativeDiff"]
+  > {
     this.onCumulativeDiff?.();
     return {
       sessionId: this.diffSessionId ?? this.session.id,
@@ -1075,17 +1124,9 @@ class FakeKandevClient implements KandevCoordinatorClient {
       cumulativeDiff: {
         success: true,
         baseCommit: this.diffBaseCommit,
-        headCommit: HEAD_COMMIT,
-        totalCommits: 0,
-        files: {
-          "src/combat.js": {
-            status: "modified" as const,
-            staged: false,
-            additions: 8,
-            deletions: 0,
-            diff: "@@ -1 +1 @@\n-old\n+new",
-          },
-        },
+        headCommit: this.diffHeadCommit,
+        totalCommits: this.diffTotalCommits,
+        files: this.diffFiles,
       },
     };
   }
@@ -1104,21 +1145,33 @@ class FakeKandevClient implements KandevCoordinatorClient {
     readonly sessionId: string;
   }> {
     this.cancelCalls += 1;
+    this.onCancelTurn?.(this);
     return { success: true, sessionId };
   }
 
-  async stopSession(): Promise<{ readonly success: true }> {
+  async stopSession(
+    sessionId: string,
+    options: StopSessionOptions = {},
+  ): Promise<{ readonly success: true }> {
     this.stopCalls += 1;
-    const {
-      foregroundActivity: _foregroundActivity,
-      ...session
-    } = this.session;
-    this.session = {
-      ...session,
-      state: "CANCELLED",
-      normalizedState: "cancelled",
-      updatedAt: "2026-07-28T12:00:09.000Z",
-    };
+    this.stopRequests.push({ sessionId, options });
+    if (this.stopSessionConverges) {
+      const {
+        foregroundActivity: _foregroundActivity,
+        ...session
+      } = this.session;
+      this.session = {
+        ...session,
+        state: "CANCELLED",
+        normalizedState: "cancelled",
+        updatedAt: "2026-07-28T12:00:09.000Z",
+      };
+      this.isAgentRunning = false;
+    }
+    this.onStopSession?.(this.stopCalls, this);
+    if (this.stopSessionError !== undefined) {
+      throw this.stopSessionError;
+    }
     return { success: true };
   }
 }
@@ -1157,6 +1210,7 @@ function fixture(
       directory: string,
     ) => ContentAddressedArtifactStore;
     readonly workspaceBoundary?: M1WorkspaceBoundary;
+    readonly worktreeInspector?: M1WorktreeInspector;
   } = {},
 ): {
   readonly directory: string;
@@ -1164,7 +1218,9 @@ function fixture(
   readonly client: FakeKandevClient;
   readonly coordinator: M1RunCoordinator;
 } {
-  const directory = mkdtempSync(path.join(tmpdir(), "gameflow-m1-"));
+  const directory = mkdtempSync(
+    path.join(CANONICAL_TEMP_DIRECTORY, "gameflow-m1-"),
+  );
   const kernel = new ContextKernel(path.join(directory, "kernel.sqlite"));
   const client = new FakeKandevClient();
   const artifactDirectory = path.join(directory, "artifacts");
@@ -1176,7 +1232,7 @@ function fixture(
       new ContentAddressedArtifactStore(artifactDirectory),
     {
       neutralKandevContextDigest: TEST_NEUTRAL_KANDEV_CONTEXT_DIGEST,
-      worktreeInspector: {
+      worktreeInspector: options.worktreeInspector ?? {
         snapshot: () => {
           const statusBytes = Buffer.alloc(0);
           const patchBytes = Buffer.from(
@@ -1216,6 +1272,30 @@ function fixture(
     },
   );
   return { directory, kernel, client, coordinator };
+}
+
+function staticWorktreeInspector(changed: boolean): M1WorktreeInspector {
+  const headCommit = changed ? HEAD_COMMIT : BASE_COMMIT;
+  const statusBytes = changed
+    ? Buffer.from(" M src/combat.js\0")
+    : Buffer.alloc(0);
+  const patchBytes = changed
+    ? Buffer.from("diff --git a/src/combat.js b/src/combat.js\n")
+    : Buffer.alloc(0);
+  const fingerprint = sha256Digest({
+    head_commit: headCommit,
+    status_digest: sha256Digest(statusBytes),
+    patch_digest: sha256Digest(patchBytes),
+  });
+  return {
+    snapshot: () => ({
+      path: "/host/private/worktree",
+      headCommit,
+      statusBytes,
+      patchBytes,
+      fingerprint,
+    }),
+  };
 }
 
 function m1LaunchInput(
@@ -1258,6 +1338,208 @@ function outputCount(directory: string): number {
     database.close();
   }
 }
+
+test("the persisted Run task kind cannot be changed at launch or collection", async (t) => {
+  await t.test("launch rejects a forged task kind before Kandev is touched", async () => {
+    const { directory, kernel, client, coordinator } = fixture();
+    try {
+      const proposalId = "PROP-FORGED-LAUNCH-KIND";
+      kernel.publishContext(proposalId, manifest(proposalId));
+      const run = kernel.startRun(proposalId, "codex", "implementation");
+      const forged = { ...run, taskKind: "agent_request" };
+
+      await assert.rejects(
+        () => coordinator.launch(m1LaunchInput(forged)),
+        /Supplied Run does not match the ContextKernel receipt/,
+      );
+
+      assert.equal(client.negotiateCalls, 0);
+      assert.equal(client.createTaskCalls, 0);
+      assert.equal(client.launchInputs.length, 0);
+      assert.equal(client.cancelCalls, 0);
+      assert.equal(client.stopCalls, 0);
+    } finally {
+      kernel.close();
+      rmSync(directory, { force: true, recursive: true });
+    }
+  });
+
+  await t.test("collection rejects a forged task kind before reconciliation", async () => {
+    const { directory, kernel, client, coordinator } = fixture();
+    try {
+      const proposalId = "PROP-FORGED-COLLECT-KIND";
+      kernel.publishContext(proposalId, manifest(proposalId));
+      const run = kernel.startRun(proposalId, "codex", "implementation");
+      await coordinator.launch(m1LaunchInput(run));
+      client.session = runningSession(
+        "WAITING_FOR_INPUT",
+        "2026-07-28T12:00:03.000Z",
+      );
+      client.turn = runningTurn("2026-07-28T12:00:03.000Z");
+      const forged = { ...run, taskKind: "agent_request" };
+      const readsBefore = client.getSessionCalls;
+
+      await assert.rejects(
+        () => coordinator.collectOutcome(forged),
+        /Supplied Run does not match the ContextKernel receipt/,
+      );
+
+      assert.equal(client.getSessionCalls, readsBefore);
+      assert.equal(client.cancelCalls, 0);
+      assert.equal(client.stopCalls, 0);
+      assert.equal(outputCount(directory), 0);
+    } finally {
+      kernel.close();
+      rmSync(directory, { force: true, recursive: true });
+    }
+  });
+});
+
+test("an agent_request with no changes records one verified text outcome", async () => {
+  const { directory, kernel, client, coordinator } = fixture({
+    worktreeInspector: staticWorktreeInspector(false),
+  });
+  try {
+    const proposalId = "PROP-AGENT-TEXT";
+    kernel.publishContext(proposalId, manifest(proposalId));
+    const run = kernel.startRun(proposalId, "codex", "agent_request");
+    await coordinator.launch(m1LaunchInput(run, {
+      title: "Answer a repository question",
+      instruction: "Which model are you using?",
+    }));
+    const responseText = "I am the Codex agent configured for this run.";
+    client.messages = [finalAgentMessage(`  ${responseText}\n`)];
+    client.diffFiles = {};
+    client.diffHeadCommit = BASE_COMMIT;
+    client.session = runningSession(
+      "WAITING_FOR_INPUT",
+      "2026-07-28T12:00:03.000Z",
+    );
+    client.turn = runningTurn("2026-07-28T12:00:03.000Z");
+
+    const outcome = await coordinator.collectOutcome(run);
+
+    assert.equal(outcome.kind, "agent_response");
+    if (outcome.kind !== "agent_response") {
+      assert.fail("expected an agent_response outcome");
+    }
+    const responseDigest = sha256Digest(responseText);
+    assert.equal(outcome.text, responseText);
+    assert.equal(outcome.output.summary, responseText);
+    assert.equal(outcome.output.resultDigest, responseDigest);
+    assert.equal(outcome.output.artifacts[0]?.kind, "agent/text-response");
+    assert.equal(outcome.output.artifacts[0]?.digest, responseDigest);
+    assert.deepEqual({
+      outcome_kind: outcome.output.metadata?.outcome_kind,
+      response_message_id: outcome.output.metadata?.response_message_id,
+      response_digest: outcome.output.metadata?.response_digest,
+    }, {
+      outcome_kind: "agent_response",
+      response_message_id: "agent-final-message-1",
+      response_digest: responseDigest,
+    });
+    assert.equal(client.stopCalls, 1);
+    assert.equal(client.cancelCalls, 0);
+    assert.equal(outputCount(directory), 1);
+    assert.deepEqual(kernel.promote(run.runId).reasons, [
+      "non_promotable_output",
+    ]);
+  } finally {
+    kernel.close();
+    rmSync(directory, { force: true, recursive: true });
+  }
+});
+
+test("an agent_request with no changes and no final text fails closed", async () => {
+  const { directory, kernel, client, coordinator } = fixture({
+    worktreeInspector: staticWorktreeInspector(false),
+  });
+  try {
+    const proposalId = "PROP-AGENT-EMPTY";
+    kernel.publishContext(proposalId, manifest(proposalId));
+    const run = kernel.startRun(proposalId, "codex", "agent_request");
+    await coordinator.launch(m1LaunchInput(run));
+    client.messages = [
+      finalAgentMessage("reasoning is not a final answer", {
+        id: "thinking-only",
+        type: "thinking",
+      }),
+      finalAgentMessage(" \n ", { id: "blank-agent-message" }),
+    ];
+    client.diffFiles = {};
+    client.diffHeadCommit = BASE_COMMIT;
+    client.session = runningSession(
+      "WAITING_FOR_INPUT",
+      "2026-07-28T12:00:03.000Z",
+    );
+    client.turn = runningTurn("2026-07-28T12:00:03.000Z");
+
+    await assert.rejects(
+      () => coordinator.collectOutcome(run),
+      /neither a verified patch nor a final text response/,
+    );
+
+    assert.equal(client.stopCalls, 1);
+    assert.equal(client.cancelCalls, 0);
+    assert.equal(outputCount(directory), 0);
+  } finally {
+    kernel.close();
+    rmSync(directory, { force: true, recursive: true });
+  }
+});
+
+test("agent_request rejects Kandev and host change-presence disagreement", async (t) => {
+  const cases = [
+    {
+      name: "Kandev changed but host clean",
+      kandevChanged: true,
+      hostChanged: false,
+    },
+    {
+      name: "Kandev clean but host changed",
+      kandevChanged: false,
+      hostChanged: true,
+    },
+  ] as const;
+
+  for (const item of cases) {
+    await t.test(item.name, async () => {
+      const { directory, kernel, client, coordinator } = fixture({
+        worktreeInspector: staticWorktreeInspector(item.hostChanged),
+      });
+      try {
+        const proposalId = `PROP-AGENT-DIFF-${item.name.replaceAll(" ", "-")}`;
+        kernel.publishContext(proposalId, manifest(proposalId));
+        const run = kernel.startRun(proposalId, "codex", "agent_request");
+        await coordinator.launch(m1LaunchInput(run));
+        client.messages = [finalAgentMessage("A safe response")];
+        if (item.kandevChanged) {
+          client.diffHeadCommit = BASE_COMMIT;
+        } else {
+          client.diffFiles = {};
+          client.diffHeadCommit = HEAD_COMMIT;
+        }
+        client.session = runningSession(
+          "WAITING_FOR_INPUT",
+          "2026-07-28T12:00:03.000Z",
+        );
+        client.turn = runningTurn("2026-07-28T12:00:03.000Z");
+
+        await assert.rejects(
+          () => coordinator.collectOutcome(run),
+          /disagree about file changes/,
+        );
+
+        assert.equal(client.stopCalls, 1);
+        assert.equal(client.cancelCalls, 0);
+        assert.equal(outputCount(directory), 0);
+      } finally {
+        kernel.close();
+        rmSync(directory, { force: true, recursive: true });
+      }
+    });
+  }
+});
 
 test("Kandev completion records one candidate but cannot bypass Promotion Gate", async () => {
   const { directory, kernel, client, coordinator } = fixture();
@@ -1373,6 +1655,12 @@ test("Kandev completion records one candidate but cannot bypass Promotion Gate",
     assert.equal(executionMetadata?.expected_workflow_step_id, "step-1");
 
     const waiting = coordinator.waitForCandidate(run, { timeoutMs: 2_000 });
+    client.onCancelTurn = (current) => {
+      current.extraTurns = [{
+        ...runningTurn("2026-07-28T12:00:04.000Z"),
+        id: "turn-created-by-idle-cancel",
+      }];
+    };
     client.session = runningSession(
       "WAITING_FOR_INPUT",
       "2026-07-28T12:00:03.000Z",
@@ -1393,8 +1681,20 @@ test("Kandev completion records one candidate but cannot bypass Promotion Gate",
     const output = await waiting;
 
     assert.equal(output.runId, run.runId);
+    assert.equal(output.metadata?.outcome_kind, "candidate");
     assert.equal(output.agentSessionId, "session-1");
     assert.equal(output.artifacts[0]?.uri.includes("/host/private"), false);
+    assert.equal(client.cancelCalls, 0);
+    assert.equal(client.stopCalls, 1);
+    assert.ok(client.getTaskSessionStatusCalls >= 2);
+    assert.deepEqual(client.stopRequests, [{
+      sessionId: "session-1",
+      options: {
+        reason: "GameStudioFlow sealed the immutable M1 candidate",
+        force: true,
+      },
+    }]);
+    assert.equal(outputCount(directory), 1);
     assert.equal(
       (await coordinator.verifyPromotionFreshness(run.runId)).state,
       "CANDIDATE_READY",
@@ -1406,6 +1706,240 @@ test("Kandev completion records one candidate but cannot bypass Promotion Gate",
 
     const replay = await coordinator.collectCandidate(run);
     assert.deepEqual(replay, output);
+  } finally {
+    kernel.close();
+    rmSync(directory, { force: true, recursive: true });
+  }
+});
+
+test("promotion freshness rejects a restarted Agent after output without cancelling its completed turn", async () => {
+  const { directory, kernel, client, coordinator } = fixture();
+  try {
+    const proposalId = "PROP-SEALED-AGENT-RESTART";
+    kernel.publishContext(proposalId, manifest(proposalId));
+    const run = kernel.startRun(proposalId, "codex");
+    await coordinator.launch(m1LaunchInput(run));
+    client.session = runningSession(
+      "WAITING_FOR_INPUT",
+      "2026-07-28T12:00:04.000Z",
+    );
+    client.turn = runningTurn("2026-07-28T12:00:03.000Z");
+    await coordinator.collectCandidate(run);
+    assert.equal(client.stopCalls, 1);
+
+    client.isAgentRunning = true;
+    await assert.rejects(
+      () => coordinator.verifyPromotionFreshness(run.runId),
+      /no longer matches its quiescent candidate seal/,
+    );
+
+    assert.equal(kernel.execution(run.runId).state, "FAILED");
+    assert.equal(client.cancelCalls, 0);
+    assert.equal(client.stopCalls, 2);
+  } finally {
+    kernel.close();
+    rmSync(directory, { force: true, recursive: true });
+  }
+});
+
+test("candidate sealing accepts a lost stop response after observed convergence", async () => {
+  const { directory, kernel, client, coordinator } = fixture();
+  try {
+    kernel.publishContext("PROP-STOP-LOST", manifest("PROP-STOP-LOST"));
+    const run = kernel.startRun("PROP-STOP-LOST", "codex");
+    await coordinator.launch(m1LaunchInput(run));
+    client.session = runningSession(
+      "WAITING_FOR_INPUT",
+      "2026-07-28T12:00:04.000Z",
+    );
+    client.turn = runningTurn("2026-07-28T12:00:03.000Z");
+    client.stopSessionError = new Error("stop response was lost");
+
+    const output = await coordinator.collectCandidate(run);
+
+    assert.equal(output.runId, run.runId);
+    assert.equal(client.cancelCalls, 0);
+    assert.equal(client.stopCalls, 1);
+    assert.ok(client.getTaskSessionStatusCalls >= 2);
+    assert.equal(outputCount(directory), 1);
+  } finally {
+    kernel.close();
+    rmSync(directory, { force: true, recursive: true });
+  }
+});
+
+test("candidate sealing requires two consecutive quiescent observations", async () => {
+  const { directory, kernel, client, coordinator } = fixture();
+  try {
+    kernel.publishContext("PROP-QUIESCENT-STABLE", manifest(
+      "PROP-QUIESCENT-STABLE",
+    ));
+    const run = kernel.startRun("PROP-QUIESCENT-STABLE", "codex");
+    await coordinator.launch(m1LaunchInput(run));
+    client.session = runningSession(
+      "WAITING_FOR_INPUT",
+      "2026-07-28T12:00:04.000Z",
+    );
+    client.turn = runningTurn("2026-07-28T12:00:03.000Z");
+    const status = (isAgentRunning: boolean): KandevTaskSessionStatus => ({
+      taskId: "task-1",
+      sessionId: "session-1",
+      state: "CANCELLED",
+      normalizedState: "cancelled",
+      isAgentRunning,
+      updatedAt: "2026-07-28T12:00:09.000Z",
+    });
+    client.taskSessionStatusSnapshots = [
+      status(true),
+      status(false),
+      status(false),
+    ];
+
+    const output = await coordinator.collectCandidate(run);
+
+    assert.equal(output.runId, run.runId);
+    assert.equal(client.cancelCalls, 0);
+    assert.equal(client.stopCalls, 1);
+    assert.equal(client.getTaskSessionStatusCalls, 3);
+    assert.equal(outputCount(directory), 1);
+  } finally {
+    kernel.close();
+    rmSync(directory, { force: true, recursive: true });
+  }
+});
+
+test("candidate sealing fails closed when the Agent remains running", async () => {
+  const { directory, kernel, client, coordinator } = fixture();
+  try {
+    kernel.publishContext("PROP-STOP-RUNNING", manifest("PROP-STOP-RUNNING"));
+    const run = kernel.startRun("PROP-STOP-RUNNING", "codex");
+    await coordinator.launch(m1LaunchInput(run, {
+      deadlineAt: new Date(Date.now() + 450).toISOString(),
+    }));
+    client.session = runningSession(
+      "WAITING_FOR_INPUT",
+      "2026-07-28T12:00:04.000Z",
+    );
+    client.turn = runningTurn("2026-07-28T12:00:03.000Z");
+    client.onStopSession = (_call, current) => {
+      current.isAgentRunning = true;
+    };
+
+    await assert.rejects(
+      () => coordinator.collectCandidate(run),
+      KandevRunDeadlineExceededError,
+    );
+
+    assert.equal(
+      client.stopRequests.filter((request) =>
+        request.options.reason ===
+          "GameStudioFlow sealed the immutable M1 candidate"
+      ).length,
+      1,
+    );
+    assert.equal(client.stopCalls, 1);
+    assert.equal(client.cancelCalls, 0);
+    assert.equal(outputCount(directory), 0);
+    assert.equal(kernel.execution(run.runId).state, "CANCELLED");
+  } finally {
+    kernel.close();
+    rmSync(directory, { force: true, recursive: true });
+  }
+});
+
+test("candidate sealing rejects a second turn created during stop", async () => {
+  const { directory, kernel, client, coordinator } = fixture();
+  try {
+    kernel.publishContext("PROP-SEAL-TURN-RACE", manifest(
+      "PROP-SEAL-TURN-RACE",
+    ));
+    const run = kernel.startRun("PROP-SEAL-TURN-RACE", "codex");
+    await coordinator.launch(m1LaunchInput(run));
+    client.session = runningSession(
+      "WAITING_FOR_INPUT",
+      "2026-07-28T12:00:04.000Z",
+    );
+    client.turn = runningTurn("2026-07-28T12:00:03.000Z");
+    client.onStopSession = (call, current) => {
+      if (call !== 1) return;
+      current.extraTurns = [{
+        ...runningTurn("2026-07-28T12:00:05.000Z"),
+        id: "turn-2",
+      }];
+    };
+
+    await assert.rejects(
+      () => coordinator.collectCandidate(run),
+      /exactly its one pinned target turn/,
+    );
+
+    assert.equal(
+      client.stopRequests.filter((request) =>
+        request.options.reason ===
+          "GameStudioFlow sealed the immutable M1 candidate"
+      ).length,
+      1,
+    );
+    assert.equal(outputCount(directory), 0);
+    assert.equal(kernel.execution(run.runId).state, "FAILED");
+  } finally {
+    kernel.close();
+    rmSync(directory, { force: true, recursive: true });
+  }
+});
+
+test("candidate sealing rejects a worktree change after stop", async () => {
+  let snapshotCalls = 0;
+  const snapshot = (changed: boolean) => {
+    const statusBytes = Buffer.from(changed ? " M src/combat.js\0" : "");
+    const patchBytes = Buffer.from(
+      changed
+        ? "diff --git a/src/combat.js b/src/combat.js\n+late write\n"
+        : "diff --git a/src/combat.js b/src/combat.js\n",
+    );
+    return {
+      path: "/host/private/worktree",
+      headCommit: HEAD_COMMIT,
+      statusBytes,
+      patchBytes,
+      fingerprint: sha256Digest({
+        head_commit: HEAD_COMMIT,
+        status_digest: sha256Digest(statusBytes),
+        patch_digest: sha256Digest(patchBytes),
+      }),
+    };
+  };
+  const { directory, kernel, client, coordinator } = fixture({
+    worktreeInspector: {
+      snapshot: () => snapshot(++snapshotCalls > 2),
+    },
+  });
+  try {
+    kernel.publishContext("PROP-SEAL-WORKTREE-RACE", manifest(
+      "PROP-SEAL-WORKTREE-RACE",
+    ));
+    const run = kernel.startRun("PROP-SEAL-WORKTREE-RACE", "codex");
+    await coordinator.launch(m1LaunchInput(run));
+    client.session = runningSession(
+      "WAITING_FOR_INPUT",
+      "2026-07-28T12:00:04.000Z",
+    );
+    client.turn = runningTurn("2026-07-28T12:00:03.000Z");
+
+    await assert.rejects(
+      () => coordinator.collectCandidate(run),
+      /candidate changed while its Session was being sealed/,
+    );
+
+    assert.equal(
+      client.stopRequests.filter((request) =>
+        request.options.reason ===
+          "GameStudioFlow sealed the immutable M1 candidate"
+      ).length,
+      1,
+    );
+    assert.equal(outputCount(directory), 0);
+    assert.equal(kernel.execution(run.runId).state, "FAILED");
   } finally {
     kernel.close();
     rmSync(directory, { force: true, recursive: true });
@@ -1601,6 +2135,20 @@ test("M1 rejects non-canonical or impossible deadlines before creating a task", 
         deadlineAt: "2026-02-31T12:00:00.000Z",
       })),
       /canonical RFC 3339 UTC timestamp/,
+    );
+    assert.equal(client.createTaskCalls, 0);
+    assert.equal(client.launchInputs.length, 0);
+
+    kernel.publishContext(
+      "PROP-EXPIRED-DEADLINE",
+      manifest("PROP-EXPIRED-DEADLINE"),
+    );
+    const expired = kernel.startRun("PROP-EXPIRED-DEADLINE", "codex");
+    await assert.rejects(
+      () => coordinator.launch(m1LaunchInput(expired, {
+        deadlineAt: new Date(Date.now() - 1_000).toISOString(),
+      })),
+      KandevRunDeadlineExceededError,
     );
     assert.equal(client.createTaskCalls, 0);
     assert.equal(client.launchInputs.length, 0);
@@ -1809,6 +2357,51 @@ test("run deadline cancels and stops the Kandev session without output", async (
     assert.equal(client.stopCalls, 1);
     assert.equal(kernel.execution(run.runId).state, "CANCELLED");
     assert.equal(outputCount(directory), 0);
+  } finally {
+    kernel.close();
+    rmSync(directory, { force: true, recursive: true });
+  }
+});
+
+test("active cancellation accepts a lost stop response after authoritative convergence", async () => {
+  const { directory, kernel, client, coordinator } = fixture();
+  try {
+    kernel.publishContext("PROP-CANCEL-LOST-STOP", manifest(
+      "PROP-CANCEL-LOST-STOP",
+    ));
+    const run = kernel.startRun("PROP-CANCEL-LOST-STOP", "codex");
+    await coordinator.launch(m1LaunchInput(run));
+    client.stopSessionError = new Error("stop response was lost");
+
+    await coordinator.cancel(run.runId, "operator cancelled");
+
+    assert.equal(client.cancelCalls, 1);
+    assert.equal(client.stopCalls, 1);
+    assert.equal(kernel.execution(run.runId).state, "CANCELLED");
+  } finally {
+    kernel.close();
+    rmSync(directory, { force: true, recursive: true });
+  }
+});
+
+test("idle cancellation skips turn cancel and only force-stops the Session", async () => {
+  const { directory, kernel, client, coordinator } = fixture();
+  try {
+    kernel.publishContext("PROP-CANCEL-IDLE", manifest("PROP-CANCEL-IDLE"));
+    const run = kernel.startRun("PROP-CANCEL-IDLE", "codex");
+    await coordinator.launch(m1LaunchInput(run));
+    client.session = runningSession(
+      "WAITING_FOR_INPUT",
+      "2026-07-28T12:00:04.000Z",
+    );
+    client.turn = runningTurn("2026-07-28T12:00:03.000Z");
+    client.isAgentRunning = false;
+
+    await coordinator.cancel(run.runId, "operator cancelled after turn end");
+
+    assert.equal(client.cancelCalls, 0);
+    assert.equal(client.stopCalls, 1);
+    assert.equal(kernel.execution(run.runId).state, "CANCELLED");
   } finally {
     kernel.close();
     rmSync(directory, { force: true, recursive: true });
@@ -2140,6 +2733,12 @@ test("authoritative drift keeps Promotion Gate on HOLD after output, evidence, a
       subjectId: "m1-reviewer",
       provider: "mattermost",
     });
+    client.onCancelTurn = (current) => {
+      current.extraTurns = [{
+        ...runningTurn("2026-07-28T12:00:05.000Z"),
+        id: "turn-created-by-completed-turn-cancel",
+      }];
+    };
     client.session = {
       ...client.session,
       worktreeBranch: "kandev/drifted-after-review",
@@ -2150,10 +2749,13 @@ test("authoritative drift keeps Promotion Gate on HOLD after output, evidence, a
     };
 
     await assert.rejects(
-      () => coordinator.reconcile(run.runId),
+      () => coordinator.verifyPromotionFreshness(run.runId),
       /worktree binding changed/,
     );
     assert.equal(kernel.execution(run.runId).state, "FAILED");
+    assert.equal(client.cancelCalls, 0);
+    assert.equal(client.stopCalls, 2);
+    assert.equal(client.extraTurns.length, 0);
     const decision = kernel.promote(run.runId, "fail-closed-after-review");
     assert.equal(decision.status, "hold");
     assert.deepEqual(decision.reasons, ["execution_failed"]);
@@ -2676,8 +3278,8 @@ test("candidate collection rejects a changed authoritative fingerprint", async (
       () => coordinator.collectCandidate(run),
       /candidate or local worktree changed/,
     );
-    assert.ok(client.cancelCalls >= 1);
-    assert.ok(client.stopCalls >= 1);
+    assert.equal(client.cancelCalls, 0);
+    assert.equal(client.stopCalls, 1);
     assert.equal(outputCount(directory), 0);
   } finally {
     kernel.close();
@@ -2703,7 +3305,7 @@ test("candidate diff must retain the frozen Git base commit", async () => {
       () => coordinator.collectCandidate(run),
       /diff base does not match the frozen Context/,
     );
-    assert.equal(client.cancelCalls, 1);
+    assert.equal(client.cancelCalls, 0);
     assert.equal(client.stopCalls, 1);
     assert.equal(outputCount(directory), 0);
   } finally {
@@ -2813,8 +3415,8 @@ test("Kernel rejects candidate persistence that crosses the final output deadlin
       kernel.promote(run.runId, "deadline-cas-hold").reasons[0],
       "execution_cancelled",
     );
-    assert.ok(client.cancelCalls >= 1);
-    assert.ok(client.stopCalls >= 1);
+    assert.equal(client.cancelCalls, 0);
+    assert.equal(client.stopCalls, 1);
   } finally {
     kernel.close();
     rmSync(directory, { force: true, recursive: true });

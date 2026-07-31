@@ -91,9 +91,7 @@ export interface OutputEnvelope {
   readonly proposalId: string;
   readonly basedOn: BaseContextRef;
   readonly basedOnResultGeneration: number;
-  /**
-   * Digest of the candidate result bytes or canonical result manifest.
-   */
+  /** Digest of the sealed result bytes or canonical result manifest. */
   readonly resultDigest: Sha256Digest;
   readonly artifacts: readonly ContentRef[];
   readonly producedAt: string;

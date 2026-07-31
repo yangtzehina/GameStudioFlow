@@ -34,8 +34,8 @@
 
 ## M1：Kandev + 单 Agent
 
-状态：**安全基础已实现并有自动化覆盖，但尚未达到 M1 完成标准，也不能按生产
-就绪使用**。
+状态：**私有单 Agent 的真实代码修改和非空 Candidate 已验证；生产安全完成标准
+尚未达到**。
 
 已实现：
 
@@ -53,8 +53,9 @@
   澄清、活动子 Agent、额外 turn/message、空或截断 Diff 均失败关闭；
 - Bridge 直接检查共享 worktree 的 Git status，以冻结 base 生成 binary patch，
   拒绝未跟踪文件和冲突；Kandev cumulative Diff 仅作为佐证；
-- 记录 Output 前执行 cancel/force-stop、远端 `CANCELLED`/静默回读和连续 Git
-  指纹检查，并保存 seal receipt；
+- 记录 Output 前只发送一次 `session.stop(force:true)`，不取消已结束 turn；随后
+  只读确认远端 `CANCELLED`、`is_agent_running=false`、静默状态和连续 Git
+  指纹，并保存 seal receipt；
 - Coordinator 端口不暴露 `promote()`，候选不会自动晋级；
 - 人工权限响应只转发已持久化消息中的 opaque ID，不自动选择、不盲重试。
 - `AGENT_WORKSPACE_ROOT` 现在是强制真实路径边界。source 与 prepare 后的 worktree
@@ -69,26 +70,33 @@
 
 实机结果：
 
-- 精确 pin 的 Kandev 已成功构建，Codex ACP capability probe 成功；
-- 三次真实尝试均创建了 Task/Session；当前切片还验证了真实独立 worktree、base
-  commit、原始 prompt 与 runtime/turn 绑定；
-- 一次停在权限请求，证明未决权限不会被误判为 Candidate；
-- 一次在人工仅转发已检查的 `allow_once` 后，所有命令仍在 Codex 建立
-  bubblewrap/user-namespace/host-proxy sandbox 前失败；Kernel 失败关闭且没有
-  Output；
-- 提交前默认 prompt 探针又以 `c7cc…` hidden-prompt pin 完成两阶段启动并停在
-  `create_task_plan_kandev` 权限请求；deadline 后远端 Session 与 Kernel 均
-  `CANCELLED`，Output 为 0。该探针发现的漏项随后已改为拒绝全部结构化
-  `*_kandev` 调用，并在可见冻结 prompt 中明确禁用；
-- 当前执行环境仍是 root 的嵌套容器，`/proc` 与 user namespace 受限，Codex
-  无法建立正常 Linux sandbox；因此本次没有再次启动 Kandev，也没有伪造成功
-  slice；
-- source/worktree 保持干净，尚无成功的真实代码改动或测试运行。
+- 2026-07-30 在 M4 Mac 上以原生 Kandev、Codex Seatbelt sandbox、Docker Desktop
+  Bridge 和同绝对路径只读挂载完整跑通；两次 Run 均进入 `CANDIDATE_READY`，Kernel
+  保存了两个 `bytes_verified=1` 的非空 Output/CAS Candidate；
+- Candidate 封存不再对已完成 turn 发送 `agent.cancel`，每次只发送一次
+  `session.stop(force:true)` 并只读等待收敛，single-turn Gate 保持不放宽；
+- 这证明 Mac 原生适合本机私有验证，无需为单 Agent 验证购买云服务；它不消除后述
+  upstream 和多用户生产边界；
+- 2026-07-28 的三次 Linux 嵌套 VM 探针属于较早的失败关闭证据：
+  - 精确 pin 的 Kandev 已成功构建，Codex ACP capability probe 成功；
+  - 三次真实尝试均创建了 Task/Session，并验证独立 worktree、base commit、原始
+    prompt 与 runtime/turn 绑定；
+  - 一次停在权限请求，证明未决权限不会被误判为 Candidate；
+  - 一次在人工仅转发已检查的 `allow_once` 后，所有命令仍在 Codex 建立
+    bubblewrap/user-namespace/host-proxy sandbox 前失败；Kernel 失败关闭且没有
+    Output；
+  - 提交前默认 prompt 探针又以 `c7cc…` hidden-prompt pin 完成两阶段启动并停在
+    `create_task_plan_kandev` 权限请求；deadline 后远端 Session 与 Kernel 均
+    `CANCELLED`，Output 为 0。该探针发现的漏项随后已改为拒绝全部结构化
+    `*_kandev` 调用，并在可见冻结 prompt 中明确禁用；
+  - 该旧 VM 的 `/proc` 与 user namespace 受限，无法建立正常 Linux sandbox；其
+    source/worktree 保持干净且 Output 为 0。该环境结论不再代表当前 Mac 验证结果。
 
 仍需解决：
 
-- 在支持普通 Codex `workspace-write` sandbox 的 Linux Host 上完成真实代码修改、
-  Agent sandbox 内测试和候选收集；不得用 full access/auto-approve 代替；
+- 持续回归已验证的 Mac Seatbelt 路径，并以 Linux `workspace-write` 作为可移植性
+  验证；两者都必须覆盖真实修改、Agent sandbox 内测试和候选收集，不得用 full
+  access/auto-approve 代替；
 - Bridge/CLI 与 Kandev executor 必须共享同路径 worktree。精确 pin 将其固定在
   `<KANDEV_HOME_DIR>/tasks`；Compose 只稀疏只读挂载 source 与该 tasks subtree，
   不暴露 Kandev `data/`、master key、Agent 凭据或无关仓库。未来跨主机执行
@@ -100,9 +108,10 @@
   无法证明 repository-local 的空 shell record 也失败关闭；但事后检测不能撤销
   已发生的副作用，需要 upstream restricted M1 mode，或者暂时接受同一 PAT 下
   的可信单用户控制面；
-- `session.stop` 只确认异步停止已受理，尚无不可逆的进程退出证明；持 seal receipt
-  后必须禁止同一操作者 resume/spawn/mutate，并在 Promotion 前调用 freshness
-  校验；
+- `session.stop` 异步受理后，Bridge 会等待 `task.session.status` 报告
+  `is_agent_running=false`；固定 Kandev 可能在 runtime teardown 完成前返回该值，
+  因而仍需要 upstream teardown receipt。当前 seal 不是不可逆锁，持 receipt 后
+  必须禁止同一操作者 resume/spawn/mutate，并在 Promotion 前调用 freshness 校验；
 - 精确 Kandev 源码 pin 仍通过无版本 `npx` 启动
   `@agentclientprotocol/codex-acp`；当前 Run 没有 attestation 它的实际包版本或
   制品 digest。生产 Agent Host 必须锁包，upstream 还需暴露可冻结回读的版本/
@@ -114,20 +123,57 @@
   触发恢复；单个订阅恢复失败会隔离到该 Run、重新连接并重试 cleanup，不阻塞
   后续 Run，在线 handoff/lease 仍待实现。
 
-详见 [M1 Runtime Probe](evidence/m1-runtime-probe.md) 和
+详见 [M1 Mac 原生验证](evidence/m1-macos-native-validation.md)、
+[历史 Linux VM Runtime Probe](evidence/m1-runtime-probe.md) 和
 [M1 Kandev 契约](m1-kandev-contract.md)。
 
-完成标准：真实 Agent 修改示例游戏仓库并产生可追溯候选；可证明执行能力已被
-限制且候选封存后不可再变；Kandev `done` 不会绕过 Gate。
+功能标准“真实 Agent 修改示例仓库并产生可追溯候选”已达到。生产安全标准仍为：
+可证明执行能力在调用前已被限制、候选封存后不可再变，且 Kandev `done` 不会绕过
+Gate；当前 upstream restricted mode/teardown receipt 尚未满足这一部分。
+
+## M1.5：Agent Runtime 决策实验
+
+状态：**P0 已实现并完成确定性实测；不切换默认后端**。
+
+- 新增 Runtime 中立的 `AuditedAgentRuntimePort`，把 Session/turn、journal、mutation
+  ledger、attestation、conditional stop 和不可恢复终态变成可校验契约；
+- 新增仅本机实验用的 TypeScript `local-agent-sim`：SQLite journal、单 Session
+  actor、真实 Worker Thread、scripted provider 和不含 shell 的 tracked-file broker；
+- 新增严格协调路径：`prepare -> Kernel bind/pin -> start`，Runtime ledger、宿主机
+  Git 与 CAS 三方对账，stop 只接受一次，连续稳定指纹后才能输出
+  `gamestudioflow/agent-candidate@2`；纯文本只记录回复，不生成 Candidate；
+- 用相同的确定性 text/edit/fault workload 对照本地 Runtime、Pi Agent Core 和固定
+  Kandev ACP mock-agent。该数据只衡量控制循环与审计成本，不衡量模型质量，也不把
+  Kandev mock-agent 当成完整 Kandev；
+- P0 的结果支持保留中立端口和本地 reference runtime，但不足以替换已经跑通真实
+  Codex/Seatbelt 的 Kandev。下一决策点应是把一个真实 provider（优先 Pi-backed
+  adapter 或 Codex）接入同一端口并做 shadow run，再评估凭据、sandbox 与恢复成本。
+
+设计、冻结基准、代码规模和工作量估算见
+[自研 Runtime 决策报告](evidence/agent-runtime-spike.md)；浏览器版见
+[交互式架构与对比](evidence/agent-runtime-spike.html)。
 
 ## M2：Mattermost 协作闭环
 
-- 实现 Bot/Webhook/Slash Command，不开发自定义前端。
-- 建立 Topic ↔ Proposal 映射。
-- 显示 Run 状态、Diff、Evidence 与过期提示。
-- 使用已认证用户执行 Approval。
+- 已实现专用 Bot mention 入口与线程回帖，不开发自定义前端。
+- 已实现确定性 `run/status/cancel/candidate/approve/promote`；其他非空自由文本 mention
+  经过 allowlist 与仓库路由后立即启动受限的 Kandev/Codex Agent Turn，不生成新
+  Draft 或确认按钮。Bridge 不预判问答或编码；
+- Agent Turn 的有效结果按权威事实分流：最终文本且 worktree 无修改时回帖且不生成
+  Candidate；经验证存在非空 Git Diff 时进入现有严格 Candidate Gate。显式 `run`
+  继续要求代码 Candidate；无有效文本或无法证明安全收敛时失败关闭；
+- 已持久化 `post_id` inbox 幂等、Thread ↔ Run 绑定、legacy Draft 与回复 outbox；
+  仓库只能由管理员 alias allowlist 选择。
+- 签名 action 端点、配置和 Draft 表仅为旧部署已经创建的卡片保留兼容，不属于默认
+  新请求流程；
+- 已显示 Run 状态与 Candidate digest，并使用已认证 Mattermost 用户执行 Approval。
+- Promotion 只调用 Kernel Gate，不执行 Git 副作用；M3 的可信 CI Evidence 接入前
+  正常结果保持 `HOLD`。
+- 待完成：通用 Topic ↔ Proposal 策划版本流、完整 Diff/Evidence 展示、多人端到端
+  验收、可靠 transport lease/replay，以及可选 Slash Command。
 
-完成标准：两个人可以只通过 Mattermost 完成创建、执行、审查、策划更新和 Promotion。
+完成标准仍为：两个人可以只通过 Mattermost 完成创建、执行、审查、策划更新和
+Promotion。当前实现是可运行的 M2 最小闭环，尚未宣称达到完整完成标准。
 
 ## M3：Git/CI Evidence
 

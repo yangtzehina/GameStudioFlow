@@ -450,6 +450,20 @@ export interface StopResult {
   readonly success: true;
 }
 
+/**
+ * Runtime status returned by Kandev's task.session.status observation action.
+ * This is Kandev's current liveness probe, not an attestation that asynchronous
+ * runtime teardown has completed or that the Session cannot be resumed.
+ */
+export interface KandevTaskSessionStatus {
+  readonly sessionId: string;
+  readonly taskId: string;
+  readonly state: KandevSessionState;
+  readonly normalizedState: NormalizedSessionState;
+  readonly isAgentRunning: boolean;
+  readonly updatedAt?: string;
+}
+
 export interface KandevSessionWorktree {
   readonly id: string;
   readonly sessionId: string;

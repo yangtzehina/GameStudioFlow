@@ -53,6 +53,7 @@ import type {
   KandevSessionState,
   KandevSessionWorktree,
   KandevTask,
+  KandevTaskSessionStatus,
   KandevTaskRepository,
   KandevTaskRepositoryInput,
   KandevTaskState,
@@ -1920,6 +1921,42 @@ function parseLaunchResult(value: unknown): LaunchSessionResult {
   };
 }
 
+function parseTaskSessionStatus(
+  value: unknown,
+  expectedTaskId: string,
+  expectedSessionId: string,
+): KandevTaskSessionStatus {
+  const context = "task.session.status response";
+  const root = record(value, context);
+  const taskId = string(root, "task_id", context);
+  const sessionId = string(root, "session_id", context);
+  if (taskId !== expectedTaskId || sessionId !== expectedSessionId) {
+    throw new KandevProtocolError(
+      `${context} returned different task or session identifiers.`,
+    );
+  }
+  const error = optionalString(root, "error", context, true);
+  if (error !== undefined && error.length > 0) {
+    throw new KandevProtocolError(`${context} failed: ${error}.`);
+  }
+  const rawState = string(root, "state", context);
+  const normalizedState = normalizeSessionState(rawState);
+  if (normalizedState === null) {
+    throw new KandevProtocolError(
+      `${context}.state is unsupported: ${rawState}.`,
+    );
+  }
+  const updatedAt = optionalTimestamp(root, "updated_at", context);
+  return {
+    taskId,
+    sessionId,
+    state: rawState as KandevSessionState,
+    normalizedState,
+    isAgentRunning: boolean(root, "is_agent_running", context),
+    ...(updatedAt === undefined ? {} : { updatedAt }),
+  };
+}
+
 function rpcError(action: string, payload: unknown): KandevRpcError {
   if (!isRecord(payload)) {
     return new KandevRpcError(
@@ -2554,6 +2591,20 @@ export class KandevClient {
           ),
         };
       },
+    );
+  }
+
+  async getTaskSessionStatus(
+    taskId: string,
+    sessionId: string,
+  ): Promise<KandevTaskSessionStatus> {
+    nonEmpty(taskId, "taskId");
+    nonEmpty(sessionId, "sessionId");
+    return this.#request(
+      "task.session.status",
+      { task_id: taskId, session_id: sessionId },
+      (payload) =>
+        parseTaskSessionStatus(payload, taskId, sessionId),
     );
   }
 

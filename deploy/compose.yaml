@@ -27,10 +27,13 @@ services:
     environment:
       MM_SERVICESETTINGS_LISTENADDRESS: ":8065"
       MM_SERVICESETTINGS_SITEURL: ${MATTERMOST_SITE_URL}
+      # Required for server-side interactive message callbacks. Keep this to
+      # the single Compose service name; never allow broad private CIDRs.
+      MM_SERVICESETTINGS_ALLOWEDUNTRUSTEDINTERNALCONNECTIONS: workflow-bridge
       MM_SQLSETTINGS_DATASOURCE: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?sslmode=disable&connect_timeout=10
       MM_SQLSETTINGS_DRIVERNAME: postgres
     ports:
-      - "8065:8065"
+      - "127.0.0.1:${MATTERMOST_PORT:-8065}:8065"
     volumes:
       - mattermost-config:/mattermost/config
       - mattermost-data:/mattermost/data
@@ -44,9 +47,12 @@ services:
       context: ..
       dockerfile: apps/workflow-bridge/Dockerfile
     restart: unless-stopped
+    # Conservatively exceeds the audited 95s unknown-start fence and allows
+    # additional request completion, final reconciliation, and cleanup.
+    stop_grace_period: 180s
     depends_on:
       mattermost:
-        condition: service_started
+        condition: service_healthy
     environment:
       AGENT_WORKSPACE_ROOT: ${AGENT_WORKSPACE_ROOT}
       ARTIFACT_DIRECTORY: /var/lib/gamestudioflow/artifacts
@@ -54,9 +60,26 @@ services:
       DATABASE_PATH: /var/lib/gamestudioflow/workflow-bridge.sqlite
       HOST: 0.0.0.0
       KANDEV_AGENT_PROFILE_ID: ${KANDEV_AGENT_PROFILE_ID}
+      KANDEV_EXECUTOR_ID: ${KANDEV_EXECUTOR_ID:-}
+      KANDEV_EXECUTOR_PROFILE_ID: ${KANDEV_EXECUTOR_PROFILE_ID:-}
       KANDEV_REQUEST_TIMEOUT_MS: ${KANDEV_REQUEST_TIMEOUT_MS:-10000}
       KANDEV_TOKEN: ${KANDEV_TOKEN:-}
       KANDEV_URL: ${KANDEV_URL}
+      KANDEV_WORKFLOW_ID: ${KANDEV_WORKFLOW_ID:-}
+      KANDEV_WORKFLOW_STEP_ID: ${KANDEV_WORKFLOW_STEP_ID:-}
+      KANDEV_WORKSPACE_ID: ${KANDEV_WORKSPACE_ID:-}
+      MATTERMOST_ACTION_SECRET: ${MATTERMOST_ACTION_SECRET:-}
+      MATTERMOST_ACTION_URL: ${MATTERMOST_ACTION_URL:-}
+      MATTERMOST_ALLOWED_CHANNEL_IDS: ${MATTERMOST_ALLOWED_CHANNEL_IDS:-}
+      MATTERMOST_ALLOWED_USER_IDS: ${MATTERMOST_ALLOWED_USER_IDS:-}
+      MATTERMOST_BOT_TOKEN: ${MATTERMOST_BOT_TOKEN:-}
+      MATTERMOST_BOT_USERNAME: ${MATTERMOST_BOT_USERNAME:-gamestudioflow-agent}
+      MATTERMOST_MAX_CONCURRENT_RUNS: ${MATTERMOST_MAX_CONCURRENT_RUNS:-1}
+      MATTERMOST_NLU_API_KEY: ${MATTERMOST_NLU_API_KEY:-}
+      MATTERMOST_NLU_MODEL: ${MATTERMOST_NLU_MODEL:-}
+      MATTERMOST_NLU_URL: ${MATTERMOST_NLU_URL:-}
+      MATTERMOST_REPOSITORIES_JSON: ${MATTERMOST_REPOSITORIES_JSON:-}
+      MATTERMOST_RUN_TIMEOUT_MS: ${MATTERMOST_RUN_TIMEOUT_MS:-900000}
       MATTERMOST_URL: http://mattermost:8065
       PORT: 8787
     extra_hosts:
@@ -75,7 +98,7 @@ services:
       retries: 5
       start_period: 5s
     ports:
-      - "${WORKFLOW_BRIDGE_PORT:-8787}:8787"
+      - "127.0.0.1:${WORKFLOW_BRIDGE_PORT:-8787}:8787"
     volumes:
       - workflow-bridge-data:/var/lib/gamestudioflow
       - workflow-bridge-control:/var/lib/gamestudioflow-control

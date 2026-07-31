@@ -2,11 +2,8 @@ import path from "node:path";
 
 import { ContextKernel } from "@gamestudioflow/context-kernel";
 import { KandevClient } from "@gamestudioflow/kandev-adapter";
-import {
-  sha256Digest,
-  type ContextManifest,
-} from "@gamestudioflow/protocol";
 
+import { createM1ContextManifest } from "../application/m1-context.js";
 import {
   HostAgentWorkspaceBoundary,
   M1RunCoordinator,
@@ -15,7 +12,6 @@ import { ContentAddressedArtifactStore } from "../artifact-store.js";
 import { loadM1SliceConfig } from "../config.js";
 import {
   gitMetadataText,
-  IsolatedGitView,
 } from "../isolated-git-view.js";
 
 interface SliceArguments {
@@ -112,49 +108,6 @@ function parseArguments(argv: readonly string[]): SliceArguments {
   };
 }
 
-function contextManifest(
-  args: SliceArguments,
-  workspaceRoot: string,
-  controlRoot: string,
-): ContextManifest {
-  const view = new IsolatedGitView(
-    args.repositoryPath,
-    workspaceRoot,
-    controlRoot,
-  );
-  try {
-    const commit = view.headCommit;
-    const archive = view.bytes(["archive", "--format=tar", "HEAD"]);
-    return {
-      proposalId: args.proposalId,
-      title: args.title,
-      inputs: {
-        planning: [{
-          kind: "planning",
-          uri: `inline://${args.proposalId}/instruction`,
-          digest: sha256Digest(args.instruction),
-        }],
-        source: [{
-          kind: "source/git-tree",
-          logicalId: "m1-game-repository",
-          revision: commit,
-          uri: `git://m1-game-repository@${commit}`,
-          digest: sha256Digest(archive),
-        }],
-      },
-      promotionPolicy: {
-        requiredEvidenceKinds: ["tests"],
-        requireApproval: true,
-      },
-      metadata: {
-        slice: "m1-codex",
-      },
-    };
-  } finally {
-    view.close();
-  }
-}
-
 async function main(): Promise<void> {
   const config = loadM1SliceConfig();
   const parsedArgs = parseArguments(process.argv.slice(2));
@@ -198,7 +151,7 @@ async function main(): Promise<void> {
   try {
     const context = kernel.publishContext(
       args.proposalId,
-      contextManifest(
+      createM1ContextManifest(
         args,
         config.agentWorkspaceRoot,
         config.bridgeControlRoot,

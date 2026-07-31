@@ -1,0 +1,757 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>GameStudioFlow — Mattermost × Kandev 架构</title>
+  <style>
+    :root {
+      --bg: #07111f;
+      --surface: #0d1a2c;
+      --surface-2: #12243a;
+      --line: #29415e;
+      --text: #eef6ff;
+      --muted: #9db0c7;
+      --cyan: #56d6d0;
+      --blue: #6aa8ff;
+      --amber: #f9b75d;
+      --rose: #ff7d93;
+      --green: #79dfa7;
+      --purple: #b499ff;
+      --shadow: 0 22px 65px rgba(0, 0, 0, .32);
+    }
+
+    * { box-sizing: border-box; }
+
+    html { scroll-behavior: smooth; }
+
+    body {
+      margin: 0;
+      min-width: 320px;
+      overflow-x: hidden;
+      background:
+        radial-gradient(circle at 12% 0%, rgba(86, 214, 208, .13), transparent 28rem),
+        radial-gradient(circle at 88% 8%, rgba(180, 153, 255, .12), transparent 30rem),
+        var(--bg);
+      color: var(--text);
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
+        "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      line-height: 1.55;
+    }
+
+    a { color: var(--cyan); }
+
+    .page {
+      width: min(1540px, 100%);
+      min-width: 0;
+      margin: 0 auto;
+      padding: 34px clamp(16px, 3vw, 46px) 64px;
+    }
+
+    .hero {
+      position: relative;
+      overflow: hidden;
+      border: 1px solid rgba(106, 168, 255, .2);
+      border-radius: 28px;
+      padding: clamp(26px, 5vw, 64px);
+      background: linear-gradient(135deg, rgba(18, 36, 58, .96), rgba(9, 22, 38, .96));
+      box-shadow: var(--shadow);
+    }
+
+    .hero::after {
+      content: "";
+      position: absolute;
+      right: -7rem;
+      top: -8rem;
+      width: 24rem;
+      height: 24rem;
+      border: 1px solid rgba(86, 214, 208, .2);
+      border-radius: 50%;
+      box-shadow: 0 0 0 4rem rgba(86, 214, 208, .025),
+        0 0 0 8rem rgba(106, 168, 255, .02);
+      pointer-events: none;
+    }
+
+    .eyebrow {
+      margin: 0 0 10px;
+      color: var(--cyan);
+      font-size: .78rem;
+      font-weight: 800;
+      letter-spacing: .15em;
+      text-transform: uppercase;
+    }
+
+    h1 {
+      position: relative;
+      margin: 0;
+      max-width: 1180px;
+      font-size: clamp(2rem, 5vw, 4.5rem);
+      line-height: 1.06;
+      letter-spacing: -.045em;
+    }
+
+    h1 .hero-line { display: inline-block; white-space: nowrap; }
+
+    .hero-copy {
+      position: relative;
+      max-width: 850px;
+      margin: 22px 0 0;
+      color: var(--muted);
+      font-size: clamp(1rem, 1.8vw, 1.18rem);
+    }
+
+    .chips {
+      position: relative;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 26px;
+    }
+
+    .chip {
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      padding: 7px 12px;
+      background: rgba(7, 17, 31, .52);
+      color: #c8d8e9;
+      font-size: .82rem;
+    }
+
+    .chip strong { color: var(--text); }
+
+    section { margin-top: 34px; }
+
+    .section-head {
+      display: flex;
+      align-items: end;
+      justify-content: space-between;
+      gap: 20px;
+      margin: 0 4px 15px;
+    }
+
+    h2 {
+      margin: 0;
+      font-size: clamp(1.35rem, 2vw, 1.8rem);
+      letter-spacing: -.025em;
+    }
+
+    .section-note {
+      margin: 0;
+      color: var(--muted);
+      font-size: .88rem;
+      text-align: right;
+    }
+
+    .decisions {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+    }
+
+    .decision {
+      min-height: 150px;
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      padding: 20px;
+      background: linear-gradient(160deg, rgba(18, 36, 58, .9), rgba(10, 24, 41, .86));
+    }
+
+    .decision .number {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 42px;
+      height: 28px;
+      border-radius: 8px;
+      background: rgba(86, 214, 208, .12);
+      color: var(--cyan);
+      font-weight: 900;
+      letter-spacing: .05em;
+    }
+
+    .decision:nth-child(2) .number {
+      background: rgba(249, 183, 93, .12);
+      color: var(--amber);
+    }
+
+    .decision:nth-child(3) .number {
+      background: rgba(180, 153, 255, .13);
+      color: var(--purple);
+    }
+
+    .decision h3 { margin: 14px 0 7px; font-size: 1.02rem; }
+    .decision p { margin: 0; color: var(--muted); font-size: .9rem; }
+
+    .diagram-frame {
+      overflow: hidden;
+      border: 1px solid var(--line);
+      border-radius: 22px;
+      background: rgba(8, 20, 35, .88);
+      box-shadow: var(--shadow);
+    }
+
+    .diagram-scroll {
+      overflow-x: auto;
+      padding: 18px;
+      scrollbar-color: var(--line) transparent;
+    }
+
+    .desktop-diagram {
+      display: block;
+      width: 100%;
+      min-width: 1120px;
+      height: auto;
+    }
+
+    .mobile-flow { display: none; }
+
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 16px;
+      border-top: 1px solid var(--line);
+      padding: 13px 20px 16px;
+      color: var(--muted);
+      font-size: .78rem;
+    }
+
+    .legend span { display: inline-flex; align-items: center; gap: 7px; }
+    .legend i { width: 19px; height: 3px; border-radius: 4px; background: var(--blue); }
+    .legend .authority { background: var(--cyan); }
+    .legend .evidence { background: var(--amber); }
+    .legend .projection { background: var(--purple); }
+    .legend .boundary { height: 10px; background: transparent; border: 1px dashed var(--rose); }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: minmax(0, 1.1fr) minmax(330px, .9fr);
+      gap: 18px;
+    }
+
+    .panel {
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      padding: 22px;
+      background: rgba(13, 26, 44, .82);
+    }
+
+    .panel h3 { margin: 0 0 14px; font-size: 1.04rem; }
+
+    .flow-list {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      counter-reset: flow;
+    }
+
+    .flow-list li {
+      counter-increment: flow;
+      min-height: 112px;
+      border: 1px solid rgba(41, 65, 94, .8);
+      border-radius: 14px;
+      padding: 13px;
+      color: var(--muted);
+      font-size: .83rem;
+      background: rgba(7, 17, 31, .42);
+    }
+
+    .flow-list li::before {
+      content: counter(flow, decimal-leading-zero);
+      display: block;
+      margin-bottom: 8px;
+      color: var(--cyan);
+      font-weight: 900;
+      letter-spacing: .08em;
+    }
+
+    .rules { margin: 0; padding-left: 1.2rem; color: var(--muted); }
+    .rules li + li { margin-top: 9px; }
+    .rules strong { color: var(--text); }
+
+    .table-wrap { overflow-x: auto; }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: .84rem;
+    }
+
+    th, td {
+      border-bottom: 1px solid rgba(41, 65, 94, .75);
+      padding: 11px 10px;
+      text-align: left;
+      vertical-align: top;
+    }
+
+    th { color: var(--cyan); font-size: .76rem; letter-spacing: .04em; }
+    td { color: var(--muted); }
+    td strong { color: var(--text); }
+
+    .hold {
+      border-color: rgba(249, 183, 93, .35);
+      background: linear-gradient(160deg, rgba(64, 43, 18, .38), rgba(13, 26, 44, .85));
+    }
+
+    .hold h3 { color: var(--amber); }
+
+    footer {
+      display: flex;
+      justify-content: space-between;
+      gap: 20px;
+      margin-top: 34px;
+      padding: 18px 4px 0;
+      border-top: 1px solid rgba(41, 65, 94, .7);
+      color: var(--muted);
+      font-size: .8rem;
+    }
+
+    @media (max-width: 980px) {
+      .decisions, .grid-2 { grid-template-columns: 1fr; }
+      .flow-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .section-head { align-items: start; flex-direction: column; gap: 5px; }
+      .section-note { text-align: left; }
+    }
+
+    @media (max-width: 720px) {
+      .page { padding-top: 16px; }
+      .hero { border-radius: 20px; }
+      h1 .hero-line { display: inline; white-space: normal; }
+      .hero-copy, .decision p, .mobile-card small { overflow-wrap: anywhere; }
+      .desktop-diagram { display: none; }
+      .diagram-scroll { padding: 14px; }
+      .mobile-flow { display: grid; gap: 10px; }
+      .mobile-zone {
+        min-width: 0;
+        border: 1px dashed rgba(255, 125, 147, .48);
+        border-radius: 16px;
+        padding: 12px;
+      }
+      .mobile-zone > b {
+        display: block;
+        margin-bottom: 9px;
+        color: var(--rose);
+        font-size: .72rem;
+        letter-spacing: .08em;
+        text-transform: uppercase;
+      }
+      .mobile-card {
+        min-width: 0;
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        padding: 13px;
+        background: var(--surface-2);
+      }
+      .mobile-card + .mobile-card { margin-top: 8px; }
+      .mobile-card strong { display: block; color: var(--text); }
+      .mobile-card small { color: var(--muted); }
+      .mobile-arrow { text-align: center; color: var(--cyan); font-weight: 900; overflow-wrap: anywhere; }
+      .mobile-choice { display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+      .mobile-choice .mobile-card:first-child { border-color: rgba(249, 183, 93, .5); }
+      .mobile-choice .mobile-card:last-child { border-color: rgba(121, 223, 167, .5); }
+      .mobile-choice.outcome-choice .mobile-card:first-child { border-color: rgba(86, 214, 208, .5); }
+      .mobile-choice.outcome-choice .mobile-card:last-child { border-color: rgba(249, 183, 93, .5); }
+      .flow-list { grid-template-columns: 1fr; }
+      footer { flex-direction: column; gap: 7px; }
+    }
+
+    @media (max-width: 420px) {
+      .page { padding-left: 10px; padding-right: 10px; }
+      .hero { padding: 22px; }
+      .mobile-choice { grid-template-columns: 1fr; }
+      .mobile-choice .mobile-card + .mobile-card { margin-top: 0; }
+    }
+
+    @media print {
+      :root { color-scheme: light; }
+      body { background: white; color: #10243c; }
+      .page { width: 100%; padding: 12px; }
+      .hero, .decision, .diagram-frame, .panel { box-shadow: none; break-inside: avoid; }
+      .desktop-diagram { min-width: 0; }
+    }
+  </style>
+</head>
+<body>
+  <main class="page">
+    <header class="hero">
+      <p class="eyebrow">GameStudioFlow · Kandev + ACP Private Preview</p>
+      <h1><span class="hero-line">Mattermost 协作，</span> <span class="hero-line">Kandev 执行，Kernel 决策</span></h1>
+      <p class="hero-copy">
+        非空 @mention 会直接启动受限的 Kandev/Codex Agent Turn，不创建 Draft 或确认
+        按钮。Codex 决定直接回答或在隔离 worktree 中执行；Bridge 依据权威最终文本和
+        Git 结果分流，所有有副作用的路径仍由可验证状态和稳定 ID 约束。当前范围仅为
+        可信单用户、loopback/private-network 验证，不是多用户生产就绪声明。
+      </p>
+      <div class="chips" aria-label="核心边界">
+        <span class="chip"><strong>协作面</strong> Mattermost</span>
+        <span class="chip"><strong>控制面</strong> Workflow Bridge + Kernel</span>
+        <span class="chip"><strong>执行面</strong> Kandev + Codex</span>
+        <span class="chip"><strong>事实面</strong> Git + trusted CI</span>
+        <span class="chip"><strong>Mac 验证</strong> native Kandev + Seatbelt</span>
+        <span class="chip"><strong>交付级别</strong> Private Preview</span>
+      </div>
+    </header>
+
+    <section aria-labelledby="decision-title">
+      <div class="section-head">
+        <h2 id="decision-title">固定决策</h2>
+        <p class="section-note">LLM 不获得隐式写权限；Promotion 不等于发布代码。</p>
+      </div>
+      <div class="decisions">
+        <article class="decision">
+          <span class="number">@</span>
+          <h3>Mention 即统一 Agent Turn</h3>
+          <p>确定性命令保持不变；自由文本经授权与仓库路由后交给 Codex，Bridge 不预判问答或编码。</p>
+        </article>
+        <article class="decision">
+          <span class="number">2A</span>
+          <h3>无可信 CI，则 HOLD</h3>
+          <p>Agent 或聊天中的“测试通过”不是 Evidence。缺少已认证、绑定当前 Output/commit 的 CI 结果时一律 HOLD。</p>
+        </article>
+        <article class="decision">
+          <span class="number">3A</span>
+          <h3>Promotion 只写 Kernel</h3>
+          <p>Gate 只更新或评估 Kernel 状态并通过 outbox 回帖；不 commit、push、创建或合并 PR。</p>
+        </article>
+      </div>
+    </section>
+
+    <section aria-labelledby="architecture-title">
+      <div class="section-head">
+        <h2 id="architecture-title">组件、边界与数据流</h2>
+        <p class="section-note">虚线框是 trust boundary；箭头颜色表示数据性质。</p>
+      </div>
+      <div class="diagram-frame">
+        <div class="diagram-scroll">
+          <svg class="desktop-diagram" viewBox="0 0 1440 820" role="img" aria-labelledby="svg-title svg-desc">
+            <title id="svg-title">Mattermost、Workflow Bridge、Context Kernel、Kandev、Codex、Git 和 CI 的架构关系</title>
+            <desc id="svg-desc">Mattermost 的确定性命令或非空自由文本 mention 经身份认证、去重、allowlist 与仓库路由直接进入 Bridge，不创建新 Draft。Kernel 冻结 Run，Kandev 在隔离 worktree 运行 Codex。最终文本且 worktree 无修改时直接回帖且不生成 Candidate；经验证的非空 Git Diff 才进入 Candidate、Approval、Evidence 与 Promotion Gate。当前 M2 没有 CI ingress，因此代码 Candidate 仍因缺少可信 CI Evidence 而保持 HOLD。旧 action 仅兼容已创建的签名卡片。</desc>
+            <defs>
+              <linearGradient id="mattermostFill" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0" stop-color="#173052"/>
+                <stop offset="1" stop-color="#10243d"/>
+              </linearGradient>
+              <linearGradient id="bridgeFill" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0" stop-color="#123a45"/>
+                <stop offset="1" stop-color="#102a37"/>
+              </linearGradient>
+              <linearGradient id="kernelFill" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0" stop-color="#2b2652"/>
+                <stop offset="1" stop-color="#1d2440"/>
+              </linearGradient>
+              <linearGradient id="execFill" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0" stop-color="#26354e"/>
+                <stop offset="1" stop-color="#16273d"/>
+              </linearGradient>
+              <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+                <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#000" flood-opacity=".25"/>
+              </filter>
+              <marker id="arrowBlue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M 0 0 L 10 5 L 0 10 z" fill="#6aa8ff"/>
+              </marker>
+              <marker id="arrowCyan" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M 0 0 L 10 5 L 0 10 z" fill="#56d6d0"/>
+              </marker>
+              <marker id="arrowAmber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M 0 0 L 10 5 L 0 10 z" fill="#f9b75d"/>
+              </marker>
+              <marker id="arrowPurple" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M 0 0 L 10 5 L 0 10 z" fill="#b499ff"/>
+              </marker>
+            </defs>
+
+            <rect x="20" y="42" width="280" height="694" rx="24" fill="#0a1728" stroke="#ff7d93" stroke-width="1.5" stroke-dasharray="8 7"/>
+            <text x="42" y="73" fill="#ff9caf" font-size="13" font-weight="800" letter-spacing="1.2">TRUST BOUNDARY · COLLABORATION</text>
+
+            <rect x="326" y="20" width="668" height="768" rx="28" fill="#0a1728" stroke="#56d6d0" stroke-width="1.5" stroke-dasharray="8 7"/>
+            <text x="350" y="52" fill="#72e5df" font-size="13" font-weight="800" letter-spacing="1.2">TRUST BOUNDARY · GAMESTUDIOFLOW AUTHORITY</text>
+
+            <rect x="1020" y="42" width="400" height="518" rx="24" fill="#0a1728" stroke="#ff7d93" stroke-width="1.5" stroke-dasharray="8 7"/>
+            <text x="1044" y="73" fill="#ff9caf" font-size="13" font-weight="800" letter-spacing="1.2">TRUST BOUNDARY · AGENT EXECUTION</text>
+
+            <g filter="url(#shadow)">
+              <rect x="42" y="96" width="236" height="610" rx="19" fill="url(#mattermostFill)" stroke="#42658c"/>
+              <text x="64" y="130" fill="#eef6ff" font-size="22" font-weight="800">Mattermost</text>
+              <text x="64" y="153" fill="#9db0c7" font-size="13">协作面 · identity / channel / thread</text>
+
+              <rect x="64" y="181" width="192" height="70" rx="12" fill="#0d1d31" stroke="#355779"/>
+              <text x="80" y="207" fill="#eef6ff" font-size="14" font-weight="700">Authenticated user</text>
+              <text x="80" y="229" fill="#9db0c7" font-size="12">stable user / channel / post IDs</text>
+
+              <rect x="64" y="272" width="192" height="88" rx="12" fill="#102740" stroke="#6aa8ff"/>
+              <text x="80" y="299" fill="#8dbbff" font-size="14" font-weight="800">确定性 @bot 命令</text>
+              <text x="80" y="322" fill="#c3d3e4" font-size="12">typed IDs · canonical fields</text>
+              <text x="80" y="342" fill="#c3d3e4" font-size="12">validated command → direct operation</text>
+
+              <rect x="64" y="381" width="192" height="112" rx="12" fill="#102d35" stroke="#56d6d0"/>
+              <text x="80" y="408" fill="#72e5df" font-size="14" font-weight="800">非空自然语言 mention</text>
+              <text x="80" y="431" fill="#c3d3e4" font-size="12">启动统一 Codex Agent Turn</text>
+              <text x="80" y="451" fill="#c3d3e4" font-size="12">Agent 选择回答或执行</text>
+              <rect x="80" y="465" width="62" height="20" rx="6" fill="#173c42"/>
+              <text x="91" y="479" fill="#72e5df" font-size="11" font-weight="900">DIRECT</text>
+
+              <rect x="64" y="514" width="192" height="82" rx="12" fill="#2b263e" stroke="#b499ff"/>
+              <text x="80" y="542" fill="#c5b6ff" font-size="14" font-weight="800">Legacy action / Approval</text>
+              <text x="80" y="565" fill="#c3d3e4" font-size="12">Draft: only pre-existing signed cards</text>
+              <text x="80" y="583" fill="#c3d3e4" font-size="12">Approval: authenticated Actor</text>
+
+              <rect x="64" y="617" width="192" height="60" rx="12" fill="#151f32" stroke="#42658c"/>
+              <text x="80" y="643" fill="#eef6ff" font-size="13" font-weight="700">状态卡片 / outbox 投影</text>
+              <text x="80" y="663" fill="#9db0c7" font-size="12">可重试，不是权威状态</text>
+            </g>
+
+            <g filter="url(#shadow)">
+              <rect x="352" y="80" width="306" height="342" rx="19" fill="url(#bridgeFill)" stroke="#41817f"/>
+              <text x="374" y="114" fill="#eef6ff" font-size="21" font-weight="800">Workflow Bridge</text>
+              <text x="374" y="137" fill="#9db0c7" font-size="13">M2 ingress + orchestration</text>
+
+              <rect x="374" y="164" width="262" height="66" rx="11" fill="#0b212c" stroke="#397976"/>
+              <text x="390" y="188" fill="#72e5df" font-size="13" font-weight="800">Identity + permission</text>
+              <text x="390" y="209" fill="#b7c9d8" font-size="12">Bot auth · allowlist · legacy action HMAC</text>
+
+              <rect x="374" y="244" width="262" height="66" rx="11" fill="#0b212c" stroke="#397976"/>
+              <text x="390" y="268" fill="#72e5df" font-size="13" font-weight="800">Dedupe + idempotency</text>
+              <text x="390" y="289" fill="#b7c9d8" font-size="12">WS + REST cursor · inbox · receipt · outbox</text>
+
+              <rect x="374" y="324" width="262" height="76" rx="11" fill="#0b212c" stroke="#397976"/>
+              <text x="390" y="348" fill="#72e5df" font-size="13" font-weight="800">Allowlist + repository router</text>
+              <text x="390" y="369" fill="#b7c9d8" font-size="12">repo/workflow/profile/executor IDs</text>
+              <text x="390" y="388" fill="#b7c9d8" font-size="12">no shell/path/profile override</text>
+
+              <rect x="680" y="80" width="286" height="342" rx="19" fill="url(#kernelFill)" stroke="#7163ad"/>
+              <text x="702" y="114" fill="#eef6ff" font-size="21" font-weight="800">Context Kernel</text>
+              <text x="702" y="137" fill="#9db0c7" font-size="13">唯一流程权威写入者</text>
+
+              <rect x="702" y="164" width="242" height="66" rx="11" fill="#201d3d" stroke="#7163ad"/>
+              <text x="718" y="188" fill="#c5b6ff" font-size="13" font-weight="800">Proposal + immutable Context</text>
+              <text x="718" y="209" fill="#c5c8dc" font-size="12">revision · digest · result generation</text>
+
+              <rect x="702" y="244" width="242" height="66" rx="11" fill="#201d3d" stroke="#7163ad"/>
+              <text x="718" y="268" fill="#c5b6ff" font-size="13" font-weight="800">Frozen Run + execution</text>
+              <text x="718" y="289" fill="#c5c8dc" font-size="12">adapter/task/session/turn binding</text>
+
+              <rect x="702" y="324" width="242" height="76" rx="11" fill="#201d3d" stroke="#7163ad"/>
+              <text x="718" y="348" fill="#c5b6ff" font-size="13" font-weight="800">Result · Output · Approval</text>
+              <text x="718" y="369" fill="#c5c8dc" font-size="12">text reply or Candidate digest</text>
+              <text x="718" y="388" fill="#c5c8dc" font-size="12">atomic Gate + outbox</text>
+            </g>
+
+            <g filter="url(#shadow)">
+              <rect x="1044" y="96" width="352" height="438" rx="19" fill="url(#execFill)" stroke="#42658c"/>
+              <text x="1066" y="130" fill="#eef6ff" font-size="21" font-weight="800">Kandev execution plane</text>
+              <text x="1066" y="153" fill="#9db0c7" font-size="13">Private Preview 默认链路</text>
+
+              <rect x="1066" y="181" width="308" height="76" rx="11" fill="#122943" stroke="#547aa5"/>
+              <text x="1082" y="206" fill="#8dbbff" font-size="13" font-weight="800">Task → Session → pinned turn</text>
+              <text x="1082" y="228" fill="#c3d3e4" font-size="12">profile · executor · lifecycle · events</text>
+              <text x="1082" y="246" fill="#c3d3e4" font-size="12">cancel / stop / reconciliation</text>
+
+              <rect x="1066" y="278" width="308" height="92" rx="11" fill="#122e35" stroke="#56d6d0"/>
+              <text x="1082" y="304" fill="#72e5df" font-size="13" font-weight="800">Codex + normal sandbox</text>
+              <text x="1082" y="326" fill="#c3d3e4" font-size="12">structured ACP profile · no full access</text>
+              <text x="1082" y="347" fill="#c3d3e4" font-size="12">Agent credentials stay on Agent Host</text>
+
+              <rect x="1066" y="391" width="308" height="114" rx="11" fill="#182b3d" stroke="#f9b75d"/>
+              <text x="1082" y="417" fill="#ffd08b" font-size="13" font-weight="800">Isolated Git worktree</text>
+              <text x="1082" y="439" fill="#c3d3e4" font-size="12">frozen base · canonical path boundary</text>
+              <text x="1082" y="460" fill="#c3d3e4" font-size="12">host-verifiable binary patch</text>
+              <text x="1082" y="481" fill="#c3d3e4" font-size="12">single-turn seal + freshness checks</text>
+            </g>
+
+            <g filter="url(#shadow)">
+              <rect x="352" y="454" width="286" height="104" rx="17" fill="#102d35" stroke="#56d6d0"/>
+              <text x="374" y="485" fill="#72e5df" font-size="16" font-weight="800">Text reply · no Candidate</text>
+              <text x="374" y="508" fill="#c3d3e4" font-size="12">authoritative final Agent text</text>
+              <text x="374" y="530" fill="#c3d3e4" font-size="12">clean worktree → thread outbox</text>
+
+              <rect x="658" y="454" width="308" height="104" rx="17" fill="#16293a" stroke="#f9b75d"/>
+              <text x="680" y="485" fill="#ffd08b" font-size="16" font-weight="800">Candidate CAS</text>
+              <text x="680" y="508" fill="#c3d3e4" font-size="12">verified patch · Diff · manifest · seal</text>
+              <text x="680" y="530" fill="#c3d3e4" font-size="12">Candidate ≠ Promotion</text>
+
+              <rect x="1038" y="590" width="358" height="116" rx="17" fill="#282619" stroke="#f9b75d"/>
+              <text x="1060" y="622" fill="#ffd08b" font-size="16" font-weight="800">Git + future trusted CI</text>
+              <text x="1060" y="646" fill="#c3d3e4" font-size="12">Git owns branch / commit / repository truth</text>
+              <text x="1060" y="668" fill="#f9b75d" font-size="12" font-weight="800">M2 current: no CI ingress → HOLD</text>
+              <text x="1060" y="690" fill="#c3d3e4" font-size="12">Future: signed + commit/output bound</text>
+
+              <rect x="352" y="590" width="614" height="160" rx="17" fill="#161d31" stroke="#b499ff"/>
+              <text x="374" y="622" fill="#c5b6ff" font-size="17" font-weight="800">Promotion Gate</text>
+              <text x="374" y="646" fill="#c3d3e4" font-size="12">current Context + Candidate freshness + trusted Evidence + bound Approval</text>
+
+              <rect x="374" y="670" width="218" height="58" rx="11" fill="#392d1c" stroke="#f9b75d"/>
+              <text x="392" y="694" fill="#ffd08b" font-size="14" font-weight="900">HOLD · 2A</text>
+              <text x="392" y="714" fill="#d9c5a6" font-size="11">missing CI / stale / unapproved</text>
+
+              <rect x="616" y="670" width="328" height="58" rx="11" fill="#17372c" stroke="#79dfa7"/>
+              <text x="634" y="694" fill="#94eabb" font-size="14" font-weight="900">PROMOTED · 3A</text>
+              <text x="634" y="714" fill="#bdd8ca" font-size="11">Kernel state + outbox only · no commit/push/PR</text>
+            </g>
+
+            <path d="M 278 314 C 316 314, 318 235, 352 235" fill="none" stroke="#6aa8ff" stroke-width="3" marker-end="url(#arrowBlue)"/>
+            <text x="301" y="265" fill="#8dbbff" font-size="11" font-weight="800">command</text>
+
+            <path d="M 278 435 C 320 435, 316 360, 352 360" fill="none" stroke="#56d6d0" stroke-width="3" marker-end="url(#arrowCyan)"/>
+            <text x="296" y="396" fill="#72e5df" font-size="11" font-weight="800">unified Agent Turn</text>
+
+            <path d="M 658 250 L 680 250" fill="none" stroke="#56d6d0" stroke-width="3" marker-end="url(#arrowCyan)"/>
+            <text x="661" y="237" fill="#72e5df" font-size="10" font-weight="800">facts</text>
+
+            <path d="M 966 275 C 1000 275, 1006 230, 1044 230" fill="none" stroke="#6aa8ff" stroke-width="3" marker-end="url(#arrowBlue)"/>
+            <text x="984" y="248" fill="#8dbbff" font-size="11" font-weight="800">frozen Run</text>
+
+            <path d="M 1044 448 C 1006 448, 1004 506, 966 506" fill="none" stroke="#f9b75d" stroke-width="3" marker-end="url(#arrowAmber)"/>
+            <text x="984" y="489" fill="#ffd08b" font-size="11" font-weight="800">verified diff</text>
+
+            <path d="M 1044 330 C 1012 330, 1010 438, 966 438 C 848 438, 744 430, 638 480" fill="none" stroke="#56d6d0" stroke-width="2.5" stroke-dasharray="6 5" marker-end="url(#arrowCyan)"/>
+            <text x="790" y="446" fill="#72e5df" font-size="11" font-weight="800">final text + clean worktree</text>
+
+            <path d="M 352 480 L 278 480" fill="none" stroke="#56d6d0" stroke-width="2.5" stroke-dasharray="6 5" marker-end="url(#arrowCyan)"/>
+            <text x="286" y="469" fill="#72e5df" font-size="10" font-weight="800">text outbox</text>
+
+            <path d="M 812 558 L 812 590" fill="none" stroke="#f9b75d" stroke-width="3" marker-end="url(#arrowAmber)"/>
+            <text x="822" y="580" fill="#ffd08b" font-size="11" font-weight="800">Output</text>
+
+            <path d="M 1038 650 C 1006 650, 1002 650, 966 650" fill="none" stroke="#f9b75d" stroke-width="3" stroke-dasharray="7 6" marker-end="url(#arrowAmber)"/>
+            <text x="974" y="636" fill="#ffd08b" font-size="11" font-weight="800">future Evidence</text>
+
+            <path d="M 278 555 C 320 555, 306 630, 352 630" fill="none" stroke="#b499ff" stroke-width="3" marker-end="url(#arrowPurple)"/>
+            <text x="290" y="600" fill="#c5b6ff" font-size="11" font-weight="800">Approval</text>
+
+            <path d="M 680 394 C 670 430, 752 530, 752 590" fill="none" stroke="#b499ff" stroke-width="3" marker-end="url(#arrowPurple)"/>
+            <text x="734" y="566" fill="#c5b6ff" font-size="11" font-weight="800">Gate state</text>
+
+            <path d="M 616 727 C 520 785, 320 780, 258 672" fill="none" stroke="#b499ff" stroke-width="2.5" stroke-dasharray="6 5" marker-end="url(#arrowPurple)"/>
+            <text x="357" y="781" fill="#c5b6ff" font-size="11" font-weight="800">outbox projection: HOLD / PROMOTED</text>
+          </svg>
+
+          <div class="mobile-flow" aria-label="移动版架构流程">
+            <div class="mobile-zone">
+              <b>Collaboration trust boundary</b>
+              <div class="mobile-card"><strong>Mattermost identity</strong><small>稳定 user/channel/post/thread ID</small></div>
+              <div class="mobile-card"><strong>Mention 即统一 Agent Turn</strong><small>精确命令保持不变；自由文本交给 Codex，不创建新 Draft</small></div>
+            </div>
+            <div class="mobile-arrow">↓ authenticated command / Agent Turn</div>
+            <div class="mobile-zone">
+              <b>GameStudioFlow authority</b>
+              <div class="mobile-card"><strong>Workflow Bridge</strong><small>identity · permission · WS/REST recovery · idempotency · allowlist · outbox</small></div>
+              <div class="mobile-card"><strong>Context Kernel</strong><small>immutable Context · frozen Run · Output · Evidence · Approval · Gate</small></div>
+            </div>
+            <div class="mobile-arrow">↓ frozen Run</div>
+            <div class="mobile-zone">
+              <b>Agent execution trust boundary</b>
+              <div class="mobile-card"><strong>Kandev</strong><small>Task → Session → pinned turn · lifecycle · reconciliation</small></div>
+              <div class="mobile-card"><strong>Codex + isolated worktree</strong><small>normal sandbox · host-verifiable patch · candidate seal</small></div>
+            </div>
+            <div class="mobile-arrow">↓ authoritative Agent outcome</div>
+            <div class="mobile-choice outcome-choice">
+              <div class="mobile-card"><strong>Text reply</strong><small>final Agent text + clean worktree → Thread；无 Candidate</small></div>
+              <div class="mobile-card"><strong>Candidate</strong><small>verified non-empty Git Diff → CAS + seal</small></div>
+            </div>
+            <div class="mobile-arrow">↓ code outcome only: Approval + future trusted CI</div>
+            <div class="mobile-card"><strong>Promotion Gate</strong><small>重新检查 current Context、freshness、Evidence 和 Approval</small></div>
+            <div class="mobile-choice">
+              <div class="mobile-card"><strong>HOLD · 2A</strong><small>缺少可信 CI 或绑定失效</small></div>
+              <div class="mobile-card"><strong>PROMOTED · 3A</strong><small>只写 Kernel/outbox，不操作 Git</small></div>
+            </div>
+          </div>
+        </div>
+        <div class="legend" aria-label="图例">
+          <span><i></i>命令 / 执行控制</span>
+          <span><i class="authority"></i>权威流程事实</span>
+          <span><i class="evidence"></i>Candidate / Evidence</span>
+          <span><i class="projection"></i>Approval / 状态投影</span>
+          <span><i class="boundary"></i>Trust boundary</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="grid-2" aria-label="实验旁路与生产边界">
+      <article class="panel">
+        <h3>Runtime 中立实验旁路</h3>
+        <ul class="rules">
+          <li><strong>契约：</strong><code>AuditedAgentRuntimePort</code> 定义 prepare/bind/start/read/stop、journal、ledger 与 attestation。</li>
+          <li><strong>参考实现：</strong><code>local-agent-sim</code> 使用确定性 provider、SQLite、Worker 与受限 tracked-file broker。</li>
+          <li><strong>流量边界：</strong>只从显式实验 CLI 启动，不接 Mattermost、真实 provider、OAuth 或默认真实执行流量。</li>
+          <li><strong>当前选择：</strong>Kandev + ACP 继续承载真实 Codex；实验实现只作为契约夹具和后续 adapter 验收基线。</li>
+        </ul>
+      </article>
+
+      <article class="panel hold">
+        <h3>进入生产前仍需闭合</h3>
+        <ul class="rules">
+          <li><strong>Capability：</strong>Kandev Task 内建 MCP 目前只能事后拒绝，需要执行前 restricted mode。</li>
+          <li><strong>Teardown：</strong><code>session.stop</code> 不是不可逆 receipt，ACP <code>session/close</code> 结果也未被证明。</li>
+          <li><strong>Attestation：</strong>Codex ACP 的包版本、制品 digest 与实际 initialize identity 尚未冻结回读。</li>
+          <li><strong>Ownership：</strong>SQLite transport 仍是单 Bridge；尚无多实例 lease、跨主机 worker identity 或制品传输。</li>
+          <li><strong>Governance：</strong>可信 CI ingress、多用户操作级 RBAC 和 approver/promoter 角色分离尚未实现。</li>
+        </ul>
+      </article>
+    </section>
+
+    <section class="grid-2" aria-label="数据流和安全规则">
+      <article class="panel">
+        <h3>九步数据流</h3>
+        <ol class="flow-list">
+          <li>用户发送结构化命令，或以非空自由文本 @mention 发起统一 Agent Turn。</li>
+          <li>Bridge 验证 Bot identity，检查 user/Channel 和 repository alias allowlist。</li>
+          <li>精确命令按固定语义执行；自由文本不做问答/编码分类；post receipt 幂等。</li>
+          <li>Kernel 发布不可变 Context，并冻结 Run 与 Evidence policy。</li>
+          <li>Kandev 建立 Task、Session、唯一 turn 和隔离 worktree。</li>
+          <li>Codex 在普通 sandbox 中决定直接回答或执行仓库任务；Bridge 权威对账。</li>
+          <li>最终文本且 worktree 无修改时回 Thread 且无 Candidate；非空 Diff 才进入代码路径。</li>
+          <li>代码结果的 patch、manifest 和 seal 写入 CAS；Approval 只绑定真实 Output。</li>
+          <li>当前 Gate 因 2A 返回 HOLD；未来证据完整时可 PROMOTED，且 outbox 回帖不触碰 Git 托管。</li>
+        </ol>
+      </article>
+
+      <article class="panel hold">
+        <h3>Fail-closed 不变量</h3>
+        <ul class="rules">
+          <li><strong>身份：</strong>LLM、用户名或消息文本不能声明 Actor；只信已认证 Mattermost user ID。</li>
+          <li><strong>Legacy action：</strong>只结算已存在的签名卡片；私有 Compose 回调与宿主 loopback 不对外暴露。</li>
+          <li><strong>入口语义：</strong>模型决定回答或执行；Bridge 只按权威文本与 Git 事实分流，不能扩大权限。</li>
+          <li><strong>能力：</strong>Mattermost 与 Agents 不持有 Kandev PAT，不挂载 source/worktree。</li>
+          <li><strong>重放：</strong>相同 key/不同 bytes 是冲突；超时先回读，不盲目重复创建。</li>
+          <li><strong>补偿：</strong>失败回复是 dead letter；编辑不重执行；1000 条上限时拒绝推进 cursor。</li>
+          <li><strong>Candidate：</strong>第二 turn、活动 Agent、Diff 截断、Git 漂移或 seal 不鲜活都会拒绝。</li>
+          <li><strong>Evidence：</strong>Agent 自报结果不能满足 CI policy。</li>
+          <li><strong>Promotion：</strong>Context、Output、Evidence 或 Approval 任一绑定过期即 HOLD。</li>
+        </ul>
+      </article>
+    </section>
+
+    <section class="panel" aria-labelledby="ownership-title">
+      <div class="section-head">
+        <h2 id="ownership-title">状态所有权速查</h2>
+        <p class="section-note">Mattermost 和 Kandev 保存工作视图；Kernel 保存流程事实。</p>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>状态</th><th>权威系统</th><th>其他系统中的形式</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><strong>用户、频道、Thread</strong></td><td>Mattermost</td><td>Bridge 保存 provider-qualified ID 映射</td></tr>
+            <tr><td><strong>Inbox、Run binding、legacy Draft</strong></td><td>Workflow Bridge</td><td>旧 Draft 只兼容已创建卡片，不再新增</td></tr>
+            <tr><td><strong>Proposal、Context、Run</strong></td><td>Context Kernel</td><td>Mattermost Thread/status outbox；Kandev metadata 投影</td></tr>
+            <tr><td><strong>Task、Session、turn、worktree</strong></td><td>Kandev</td><td>Kernel 保存不可变绑定和观察摘要</td></tr>
+            <tr><td><strong>Candidate manifest</strong></td><td>GameStudioFlow CAS</td><td>Output 保存 digest 与内容寻址 URI</td></tr>
+            <tr><td><strong>测试/构建事实</strong></td><td>可信 CI</td><td>Bridge 保存已验证 Evidence envelope</td></tr>
+            <tr><td><strong>Approval、Promotion</strong></td><td>Context Kernel</td><td>Mattermost 显示 receipt 和 decision</td></tr>
+            <tr><td><strong>branch、commit、PR</strong></td><td>Git / 代码托管平台</td><td>Promotion 只读引用，不执行写操作</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <footer>
+      <span>Private Preview：@mention 启动统一 Kandev/Codex Agent Turn；Mattermost Agents 不是 runtime。</span>
+      <span><a href="mattermost-kandev-integration.md">实施规范</a> · <a href="architecture.md">总架构</a> · <a href="state-ownership.md">状态所有权</a></span>
+    </footer>
+  </main>
+</body>
+</html>

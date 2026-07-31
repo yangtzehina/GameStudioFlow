@@ -387,6 +387,41 @@ test("promotes a current, evidenced, approved output", () => {
   kernel.close();
 });
 
+test("text-only agent responses are never promotable outputs", () => {
+  const kernel = new ContextKernel();
+  kernel.publishContext(
+    "PROP-AGENT-RESPONSE",
+    manifest("PROP-AGENT-RESPONSE", {
+      requiredEvidenceKinds: ["tests"],
+      requireApproval: false,
+    }),
+  );
+  const run = kernel.startRun("PROP-AGENT-RESPONSE", "codex");
+  const response = "This request does not require a repository change.";
+  const digest = sha256Digest(response);
+  kernel.recordOutput(run.runId, {
+    basedOn: run.baseContext,
+    artifact: {
+      kind: "agent/text-response",
+      uri: `inline://${run.runId}/response`,
+      digest,
+    },
+    artifactBytes: response,
+    summary: response,
+    metadata: {
+      outcome_kind: "agent_response",
+      response_digest: digest,
+    },
+  });
+
+  assert.equal(
+    reason(kernel.promote(run.runId)),
+    "non_promotable_output",
+  );
+  assert.equal(kernel.proposalState("PROP-AGENT-RESPONSE").currentResult, null);
+  kernel.close();
+});
+
 test("bound executions promote only from CANDIDATE_READY", () => {
   const kernel = new ContextKernel();
   for (const state of ["RUNNING", "FAILED", "CANCELLED"] as const) {
@@ -615,6 +650,32 @@ test("reads required evidence from the frozen context policy", () => {
   kernel.close();
 });
 
+test("only trusted CI evidence can satisfy a required promotion kind", () => {
+  const kernel = new ContextKernel();
+  kernel.publishContext(
+    "PROP-TRUSTED-CI",
+    manifest("PROP-TRUSTED-CI"),
+  );
+  const run = kernel.startRun("PROP-TRUSTED-CI", "codex");
+  recordOutput(kernel, run);
+  kernel.recordEvidence(run.runId, {
+    kind: "tests",
+    passed: true,
+    uri: `inline://${run.runId}/agent-tests`,
+    content: "agent claims tests passed",
+    producer: { kind: "agent", id: "codex" },
+  });
+  kernel.approve(run.runId, reviewer("reviewer"));
+
+  assert.equal(reason(kernel.promote(run.runId)), "evidence_failed_or_missing");
+
+  recordPassingEvidence(kernel, run);
+  assert.equal(reason(kernel.promote(run.runId)), "approval_binding_mismatch");
+  kernel.approve(run.runId, reviewer("reviewer"));
+  assert.equal(kernel.promote(run.runId).status, "promoted");
+  kernel.close();
+});
+
 test("a held promotion can continue after approval is supplied", () => {
   const kernel = new ContextKernel();
   kernel.publishContext("PROP-APPROVAL", manifest("PROP-APPROVAL"));
@@ -658,6 +719,74 @@ test("promotion retries are idempotent and keys cannot cross requests", () => {
     "idempotency_key_reused_with_different_request",
   );
   kernel.close();
+});
+
+test("run creation receipts survive caller receipt loss and database reopen", () => {
+  const directory = mkdtempSync(path.join(tmpdir(), "gamestudioflow-run-once-"));
+  const filename = path.join(directory, "kernel.sqlite");
+  const requestDigest = sha256Digest({
+    instruction: "Implement the requested change",
+    repository: "combat",
+  });
+  let kernel = new ContextKernel(filename);
+  kernel.publishContext("PROP-RUN-ONCE", manifest("PROP-RUN-ONCE"));
+  const first = kernel.startRunOnce(
+    "PROP-RUN-ONCE",
+    "codex",
+    "implementation",
+    "mattermost:start-run:post-1",
+    requestDigest,
+  );
+  assert.equal(first.duplicate, false);
+  assert.deepEqual(
+    kernel.lookupStartRunReceipt(
+      "mattermost:start-run:post-1",
+      requestDigest,
+    ),
+    { run: first.run, duplicate: true },
+  );
+  assert.deepEqual(
+    kernel.startRunOnce(
+      "PROP-RUN-ONCE",
+      "codex",
+      "implementation",
+      "mattermost:start-run:post-1",
+      requestDigest,
+    ),
+    { run: first.run, duplicate: true },
+  );
+  assert.throws(
+    () => kernel.startRunOnce(
+      "PROP-RUN-ONCE",
+      "codex",
+      "implementation",
+      "mattermost:start-run:post-1",
+      sha256Digest("different request"),
+    ),
+    /different request/,
+  );
+  kernel.close();
+
+  kernel = new ContextKernel(filename);
+  assert.deepEqual(
+    kernel.lookupStartRunReceipt(
+      "mattermost:start-run:post-1",
+      requestDigest,
+    ),
+    { run: first.run, duplicate: true },
+  );
+  assert.deepEqual(
+    kernel.startRunOnce(
+      "PROP-RUN-ONCE",
+      "codex",
+      "implementation",
+      "mattermost:start-run:post-1",
+      requestDigest,
+    ),
+    { run: first.run, duplicate: true },
+  );
+  kernel.close();
+  rmSync(directory, { recursive: true, force: true });
 });
 
 test("a new desired context marks the promoted result stale", () => {

@@ -1,0 +1,17 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "paths": {
+      "@gamestudioflow/agent-runtime": [
+        "packages/agent-runtime/src/index.ts"
+      ],
+      "@gamestudioflow/protocol": [
+        "packages/protocol/src/index.ts"
+      ]
+    }
+  },
+  "include": [
+    "src/**/*.ts",
+    "test/**/*.ts"
+  ]
+}

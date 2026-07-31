@@ -1,0 +1,33 @@
+{
+  "name": "@gamestudioflow/local-agent-runtime",
+  "version": "0.1.0",
+  "description": "Deterministic, fail-closed local agent runtime spike for GameStudioFlow.",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "test": "node --no-warnings --import tsx --test test/*.test.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "@gamestudioflow/agent-runtime": "^0.1.0",
+    "@gamestudioflow/protocol": "^0.1.0"
+  }
+}

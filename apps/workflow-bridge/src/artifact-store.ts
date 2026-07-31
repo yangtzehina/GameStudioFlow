@@ -25,7 +25,7 @@ function asBytes(content: string | Uint8Array): Uint8Array {
 }
 
 /**
- * Small local content-addressed store for M1 candidate manifests and diffs.
+ * Small local content-addressed store for sealed M1 outputs and diff artifacts.
  *
  * The public URI contains only the digest. Host paths never cross the adapter
  * boundary and therefore remain valid when Kandev uses Docker or SSH.

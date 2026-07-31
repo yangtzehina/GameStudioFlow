@@ -139,6 +139,7 @@ class FakeCoordinator implements M1RecoveryCoordinatorPort {
   }> = [];
   readonly collected: RunEnvelope[] = [];
   cancelFailuresRemaining = 0;
+  beforeReconcile?: () => Promise<void>;
 
   constructor(events: string[], executions: readonly RunExecution[]) {
     this.events = events;
@@ -149,6 +150,7 @@ class FakeCoordinator implements M1RecoveryCoordinatorPort {
 
   async reconcile(runId: string): Promise<RunExecution> {
     this.events.push(`reconcile:${runId}`);
+    await this.beforeReconcile?.();
     const current = this.executions.get(runId);
     if (current === undefined) {
       throw new Error(`unknown execution ${runId}`);
@@ -206,6 +208,17 @@ async function flushPromises(): Promise<void> {
   await new Promise<void>((resolve) => {
     setImmediate(resolve);
   });
+}
+
+function deferred<T>(): {
+  readonly promise: Promise<T>;
+  readonly resolve: (value: T) => void;
+} {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((resolvePromise) => {
+    resolve = resolvePromise;
+  });
+  return { promise, resolve };
 }
 
 test("startup cancels unsafe runs and resumes, reconciles, and schedules live runs", async () => {
@@ -268,6 +281,75 @@ test("startup cancels unsafe runs and resumes, reconciles, and schedules live ru
     "live",
   ]);
   supervisor.close();
+  assert.equal(subscriptions.closeCount, 1);
+});
+
+test("a durable transport recovery claim prevents a second Session collector", async () => {
+  const now = Date.parse("2026-02-01T00:00:00.000Z");
+  const scheduler = new FakeScheduler(now);
+  const claimed = execution(
+    "mattermost-owned",
+    new Date(now + 5_000).toISOString(),
+  );
+  const events: string[] = [];
+  const coordinator = new FakeCoordinator(events, [claimed]);
+  const subscriptions = new FakeSubscriptions(events);
+  const supervisor = new M1ExecutionSupervisor(
+    recoveryKernel([claimed]),
+    coordinator,
+    subscriptions,
+    {
+      scheduler,
+      isRecoveryClaimed: (candidate) =>
+        candidate.runId === claimed.runId,
+    },
+  );
+
+  const summary = await supervisor.start();
+
+  assert.deepEqual(summary, {
+    inspected: 1,
+    resumed: 0,
+    reconciledTerminal: 0,
+    cancelled: 0,
+    scheduled: 0,
+  });
+  assert.deepEqual(events, []);
+  assert.equal(subscriptions.connectCount, 0);
+  assert.equal(scheduler.timers.size, 0);
+  supervisor.close();
+});
+
+test("graceful shutdown waits for an in-flight supervisor poll", async () => {
+  const now = Date.parse("2026-02-01T00:00:00.000Z");
+  const scheduler = new FakeScheduler(now);
+  const live = execution("live-shutdown", new Date(now + 10_000).toISOString());
+  const events: string[] = [];
+  const coordinator = new FakeCoordinator(events, [live]);
+  const subscriptions = new FakeSubscriptions(events);
+  const supervisor = new M1ExecutionSupervisor(
+    recoveryKernel([live]),
+    coordinator,
+    subscriptions,
+    { scheduler },
+  );
+  await supervisor.start();
+
+  const barrier = deferred<void>();
+  coordinator.beforeReconcile = () => barrier.promise;
+  scheduler.advanceTo(now + 1_000);
+  await flushPromises();
+
+  let stopped = false;
+  const shutdown = supervisor.shutdown().then(() => {
+    stopped = true;
+  });
+  await flushPromises();
+  assert.equal(stopped, false);
+  assert.equal(subscriptions.closeCount, 0);
+
+  barrier.resolve();
+  await shutdown;
   assert.equal(subscriptions.closeCount, 1);
 });
 

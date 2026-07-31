@@ -12,11 +12,17 @@
     "noImplicitOverride": true,
     "noUncheckedIndexedAccess": true,
     "paths": {
+      "@gamestudioflow/agent-runtime": [
+        "packages/agent-runtime/src/index.ts"
+      ],
       "@gamestudioflow/context-kernel": [
         "packages/context-kernel/src/index.ts"
       ],
       "@gamestudioflow/kandev-adapter": [
         "packages/kandev-adapter/src/index.ts"
+      ],
+      "@gamestudioflow/local-agent-runtime": [
+        "packages/local-agent-runtime/src/index.ts"
       ],
       "@gamestudioflow/protocol": [
         "packages/protocol/src/index.ts"

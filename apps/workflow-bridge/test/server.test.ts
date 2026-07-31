@@ -119,3 +119,94 @@ test("readiness fails closed when the Kandev agent is not runnable", async () =>
     });
   }
 });
+
+test("readiness fails closed when the enabled Mattermost transport is unavailable", async () => {
+  const probeServer = createWorkflowBridgeServer(config, {
+    mattermost: async () => false,
+  });
+  await new Promise<void>((resolve, reject) => {
+    probeServer.once("error", reject);
+    probeServer.listen(0, "127.0.0.1", resolve);
+  });
+  try {
+    const address = probeServer.address() as AddressInfo;
+    const response = await fetch(`http://127.0.0.1:${address.port}/readyz`);
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), {
+      checks: { configuration: "ok", mattermost: "error" },
+      service: "workflow-bridge",
+      status: "not_ready",
+    });
+  } finally {
+    await new Promise<void>((resolve, reject) => {
+      probeServer.close((error) => error ? reject(error) : resolve());
+    });
+  }
+});
+
+test("POST /mattermost/actions delegates JSON to the configured action handler", async () => {
+  const received: unknown[] = [];
+  const actionServer = createWorkflowBridgeServer(config, {}, {
+    mattermostAction: async (body) => {
+      received.push(body);
+      return {
+        statusCode: 200,
+        body: { update: { message: "confirmed", props: {} } },
+      };
+    },
+  });
+  await new Promise<void>((resolve, reject) => {
+    actionServer.once("error", reject);
+    actionServer.listen(0, "127.0.0.1", resolve);
+  });
+  try {
+    const address = actionServer.address() as AddressInfo;
+    const response = await fetch(
+      `http://127.0.0.1:${address.port}/mattermost/actions`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ context: { action: "confirm" } }),
+      },
+    );
+    assert.equal(response.status, 200);
+    assert.deepEqual(received, [{ context: { action: "confirm" } }]);
+    assert.deepEqual(await response.json(), {
+      update: { message: "confirmed", props: {} },
+    });
+  } finally {
+    await new Promise<void>((resolve, reject) => {
+      actionServer.close((error) => error ? reject(error) : resolve());
+    });
+  }
+});
+
+test("Mattermost action route fails closed when disabled or malformed", async () => {
+  const missing = await fetch(`${baseUrl}/mattermost/actions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: "{}",
+  });
+  assert.equal(missing.status, 404);
+
+  const actionServer = createWorkflowBridgeServer(config, {}, {
+    mattermostAction: async () => ({ statusCode: 200, body: { ok: true } }),
+  });
+  await new Promise<void>((resolve, reject) => {
+    actionServer.once("error", reject);
+    actionServer.listen(0, "127.0.0.1", resolve);
+  });
+  try {
+    const address = actionServer.address() as AddressInfo;
+    const malformed = await fetch(
+      `http://127.0.0.1:${address.port}/mattermost/actions`,
+      { method: "POST", body: "not-json" },
+    );
+    assert.equal(malformed.status, 400);
+    assert.deepEqual(await malformed.json(), { error: "invalid_json" });
+  } finally {
+    await new Promise<void>((resolve, reject) => {
+      actionServer.close((error) => error ? reject(error) : resolve());
+    });
+  }
+});

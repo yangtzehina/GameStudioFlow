@@ -41,6 +41,7 @@ import {
   type KandevRepositoryScriptPage,
   type KandevSessionSnapshot,
   type KandevTask,
+  type KandevTaskSessionStatus,
   type KandevTaskRepositoryInput,
   type KandevTurn,
   type KandevWorkflowSnapshot,
@@ -56,12 +57,14 @@ import {
   IsolatedGitView,
 } from "../isolated-git-view.js";
 import { buildPinnedRunPrompt } from "../pinned-prompt.js";
+import { extractFinalAgentOutcome } from "./m1-agent-outcome.js";
 
 const ADAPTER_ID = "kandev";
 const WORKTREE_EXECUTOR_ID = "exec-worktree";
 const FULL_GIT_OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const LAUNCH_SETUP_TIMEOUT_MS = 30_000;
 const LAUNCH_READINESS_POLL_MS = 100;
+const CANCELLATION_SETTLE_TIMEOUT_MS = 30_000;
 const UNKNOWN_LAUNCH_SETTLE_MS = 2_000;
 // Pinned Kandev can retain an accepted session.launch handler for up to 90s
 // after the client loses its result. Keep stopping beyond that audited bound
@@ -115,6 +118,7 @@ const TERMINAL_MESSAGE_STATUSES = new Set([
 ]);
 
 export interface CandidateKernelPort {
+  run(runId: string): RunEnvelope;
   contextForRun(runId: string): ContextSnapshot;
   bindExecution(runId: string, input: BindExecutionInput): RunExecution;
   observeExecution(
@@ -137,6 +141,17 @@ export interface CandidateKernelPort {
   ): OutputEnvelope;
 }
 
+function assertAuthoritativeRun(
+  kernel: CandidateKernelPort,
+  supplied: RunEnvelope,
+): RunEnvelope {
+  const authoritative = kernel.run(supplied.runId);
+  if (canonicalJson(authoritative) !== canonicalJson(supplied)) {
+    throw new Error("Supplied Run does not match the ContextKernel receipt");
+  }
+  return authoritative;
+}
+
 export type KandevCoordinatorClient = Pick<
   KandevClient,
   | "cancelTurn"
@@ -145,6 +160,7 @@ export type KandevCoordinatorClient = Pick<
   | "cumulativeDiff"
   | "getSession"
   | "getSessionMessages"
+  | "getTaskSessionStatus"
   | "getSessionTurns"
   | "getAgentProfileMcpConfig"
   | "getExecutorProfile"
@@ -186,6 +202,17 @@ export interface WaitForCandidateOptions {
   readonly timeoutMs: number;
   readonly pollIntervalMs?: number;
 }
+
+export type M1RunOutcome =
+  | {
+      readonly kind: "candidate";
+      readonly output: OutputEnvelope;
+    }
+  | {
+      readonly kind: "agent_response";
+      readonly output: OutputEnvelope;
+      readonly text: string;
+    };
 
 export interface M1RunCoordinatorOptions {
   /**
@@ -2413,9 +2440,6 @@ function assertCompleteDiff(
     throw new Error("Kandev cumulative diff is truncated");
   }
   const files = Object.entries(diff.files);
-  if (files.length === 0) {
-    throw new Error("Kandev turn produced no file changes");
-  }
   for (const [filename, file] of files) {
     if (file.diffSkipReason !== undefined || file.diff.length === 0) {
       throw new Error(`Kandev diff is incomplete for ${filename}`);
@@ -2513,9 +2537,6 @@ function localWorktreeSnapshot(
       baseCommit,
       "--",
     ]);
-    if (patchBytes.byteLength === 0) {
-      throw new Error("M1 local worktree produced no candidate patch");
-    }
     return {
       path: worktreePath,
       headCommit,
@@ -2675,14 +2696,41 @@ function assertExistingOutputBinding(
   }
 }
 
+function outcomeFromOutput(output: OutputEnvelope): M1RunOutcome {
+  const kind = output.metadata?.outcome_kind;
+  if (kind === undefined || kind === "candidate") {
+    return { kind: "candidate", output };
+  }
+  if (kind !== "agent_response") {
+    throw new Error(`Unsupported M1 output outcome kind: ${String(kind)}`);
+  }
+  const response = output.summary;
+  if (response === undefined || response.trim() === "") {
+    throw new Error("M1 agent response output is missing its public text");
+  }
+  const digest = sha256Digest(response);
+  if (
+    output.metadata?.response_digest !== digest ||
+    output.resultDigest !== digest
+  ) {
+    throw new Error("M1 agent response output digest does not match its text");
+  }
+  return { kind: "agent_response", output, text: response };
+}
+
 function assertSealedOutputReceipt(
   output: OutputEnvelope,
   execution: RunExecution,
   view: AuthoritativeSessionView,
   local: LocalWorktreeSnapshot,
+  status: KandevTaskSessionStatus,
 ): void {
   assertExistingOutputBinding(output, execution);
   if (
+    status.sessionId !== execution.externalSessionId ||
+    status.taskId !== execution.externalTaskId ||
+    status.normalizedState !== "cancelled" ||
+    status.isAgentRunning ||
     view.session.normalizedState !== "cancelled" ||
     view.session.activeSubagentCount !== 0 ||
     view.session.foregroundActivity === "generating" ||
@@ -2851,7 +2899,7 @@ export class M1RunCoordinator {
   }
 
   async launch(input: LaunchM1RunInput): Promise<LaunchedM1Run> {
-    const { run } = input;
+    const run = assertAuthoritativeRun(this.#kernel, input.run);
     if (run.agent.adapterId !== ADAPTER_ID) {
       throw new Error(`Unsupported adapter: ${run.agent.adapterId}`);
     }
@@ -2866,6 +2914,9 @@ export class M1RunCoordinator {
     }
     if (input.deadlineAt !== undefined) {
       assertTimestamp(input.deadlineAt, "deadlineAt");
+      if (Date.parse(input.deadlineAt) <= Date.now()) {
+        throw new KandevRunDeadlineExceededError(run.runId);
+      }
     }
     assertRunIsUnbound(this.#kernel, run.runId);
 
@@ -3185,6 +3236,7 @@ export class M1RunCoordinator {
 
   async reconcile(runId: string): Promise<RunExecution> {
     const execution = this.#kernel.execution(runId);
+    const existingOutput = this.#kernel.outputForRun(runId);
     try {
       const expected = expectedSessionBindingFromExecution(execution);
       const [page, view] = await Promise.all([
@@ -3221,13 +3273,20 @@ export class M1RunCoordinator {
         expected,
         execution.externalRuntimeDigest,
       );
-      const existingOutput = this.#kernel.outputForRun(runId);
       if (existingOutput !== undefined) {
+        const [local, status] = await Promise.all([
+          Promise.resolve(this.#worktreeInspector.snapshot(execution)),
+          this.#client.getTaskSessionStatus(
+            execution.externalTaskId,
+            execution.externalSessionId,
+          ),
+        ]);
         assertSealedOutputReceipt(
           existingOutput,
           execution,
           view,
-          this.#worktreeInspector.snapshot(execution),
+          local,
+          status,
         );
         return execution;
       }
@@ -3253,14 +3312,23 @@ export class M1RunCoordinator {
           execution.externalTaskId,
           [execution.externalSessionId],
           "GameStudioFlow rejected an invalid authoritative M1 snapshot",
+          existingOutput === undefined ? [] : [execution.externalSessionId],
         );
       }
       throw error;
     }
   }
 
+  async collectOutcome(run: RunEnvelope): Promise<M1RunOutcome> {
+    return this.#collectOutcome(run, () => false);
+  }
+
   async collectCandidate(run: RunEnvelope): Promise<OutputEnvelope> {
-    return this.#collectCandidate(run, () => false);
+    const outcome = await this.collectOutcome(run);
+    if (outcome.kind !== "candidate") {
+      throw new Error("M1 Agent Turn produced a text response, not a candidate");
+    }
+    return outcome.output;
   }
 
   /**
@@ -3272,74 +3340,118 @@ export class M1RunCoordinator {
     return this.reconcile(runId);
   }
 
-  async #sealCandidateSession(
+  async #sealOutcomeSession(
     execution: RunExecution,
     notAfter: string | undefined,
   ): Promise<{
     readonly view: AuthoritativeSessionView;
     readonly local: LocalWorktreeSnapshot;
   }> {
-    const deadline = Math.min(
-      Date.now() + 30_000,
-      notAfter === undefined
-        ? Number.POSITIVE_INFINITY
-        : Date.parse(notAfter),
-    );
+    const sealDeadline = Date.now() + 30_000;
+    const runDeadline = notAfter === undefined
+      ? Number.POSITIVE_INFINITY
+      : Date.parse(notAfter);
+    const deadline = Math.min(sealDeadline, runDeadline);
     let previousLocalFingerprint: string | undefined;
+    let stopError: unknown;
+    let observationError: unknown;
+    try {
+      await this.#client.stopSession(execution.externalSessionId, {
+        reason: "GameStudioFlow sealed the immutable M1 candidate",
+        force: true,
+      });
+    } catch (error) {
+      // The response may be lost after Kandev accepted the stop. Prove the
+      // outcome through status observations instead of mutating twice.
+      stopError = error;
+    }
     for (;;) {
+      let observation: {
+        readonly view: AuthoritativeSessionView;
+        readonly status: Awaited<ReturnType<KandevClient["getTaskSessionStatus"]>>;
+        readonly local: LocalWorktreeSnapshot;
+      };
       try {
-        await this.#client.cancelTurn(execution.externalSessionId);
-      } catch {
-        // The target turn is expected to be complete; force-stop is the fence.
-      }
-      try {
-        await this.#client.stopSession(execution.externalSessionId, {
-          reason: "GameStudioFlow sealed the immutable M1 candidate",
-          force: true,
+        const [view, status] = await Promise.all([
+          readBoundAuthoritativeSession(this.#client, execution),
+          this.#client.getTaskSessionStatus(
+            execution.externalTaskId,
+            execution.externalSessionId,
+          ),
+        ]);
+        observation = {
+          view,
+          status,
+          local: this.#worktreeInspector.snapshot(execution),
+        };
+        observationError = undefined;
+      } catch (error) {
+        // A transient authoritative read failure after the one allowed stop
+        // request is an unknown result, not permission to mutate again.
+        observationError = error;
+        if (Date.now() >= deadline) {
+          if (runDeadline <= sealDeadline) {
+            throw new KandevRunDeadlineExceededError(execution.runId);
+          }
+          throw new Error(
+            "M1 could not read the stopped Kandev Session before the seal deadline",
+            { cause: stopError ?? observationError },
+          );
+        }
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, LAUNCH_READINESS_POLL_MS);
         });
-      } catch {
-        // A launch/stop registration race is retried until the bounded fence.
+        continue;
       }
-      const view = await readBoundAuthoritativeSession(
-        this.#client,
-        execution,
-      );
-      const local = this.#worktreeInspector.snapshot(execution);
-      if (
+      const { view, status, local } = observation;
+      const quiescent =
         view.session.normalizedState === "cancelled" &&
+        // Pinned Kandev may report false while asynchronous runtime teardown
+        // is still finishing. Treat this as one quiescence signal; the strict
+        // turn/provenance checks and consecutive Git fingerprints remain
+        // necessary, and the resulting seal is not an irreversible close.
+        status.normalizedState === "cancelled" &&
+        !status.isAgentRunning &&
         view.session.activeSubagentCount === 0 &&
         view.session.foregroundActivity !== "generating" &&
-        view.session.foregroundActivity !== "background" &&
-        previousLocalFingerprint === local.fingerprint
-      ) {
+        view.session.foregroundActivity !== "background";
+      if (quiescent && previousLocalFingerprint === local.fingerprint) {
         candidateProvenanceFingerprint(execution, view);
         return { view, local };
       }
       if (
         view.session.normalizedState === "failed" ||
-        view.session.normalizedState === "completed"
+        view.session.normalizedState === "completed" ||
+        status.normalizedState === "failed" ||
+        status.normalizedState === "completed"
       ) {
         throw new Error(
-          `Kandev Session cannot be sealed from ${view.session.normalizedState}`,
+          `Kandev Session cannot be sealed from ${view.session.normalizedState}/${status.normalizedState}`,
         );
       }
       if (Date.now() >= deadline) {
-        throw new Error(
-          "M1 could not prove the Kandev Session was cancelled and quiescent",
-        );
+        if (runDeadline <= sealDeadline) {
+          throw new KandevRunDeadlineExceededError(execution.runId);
+        }
+        const message =
+          "M1 could not prove the Kandev Session was cancelled and quiescent";
+        throw stopError === undefined
+          ? new Error(message)
+          : new Error(message, { cause: stopError });
       }
-      previousLocalFingerprint = local.fingerprint;
+      previousLocalFingerprint = quiescent ? local.fingerprint : undefined;
       await new Promise<void>((resolve) => {
         setTimeout(resolve, LAUNCH_READINESS_POLL_MS);
       });
     }
   }
 
-  async #collectCandidate(
-    run: RunEnvelope,
+  async #collectOutcome(
+    suppliedRun: RunEnvelope,
     shouldAbort: () => boolean,
     notAfter?: string,
-  ): Promise<OutputEnvelope> {
+  ): Promise<M1RunOutcome> {
+    const run = assertAuthoritativeRun(this.#kernel, suppliedRun);
     const execution = await this.reconcile(run.runId);
     if (execution.state !== "CANDIDATE_READY") {
       throw new Error(
@@ -3349,12 +3461,13 @@ export class M1RunCoordinator {
     const existingOutput = this.#kernel.outputForRun(run.runId);
     if (existingOutput !== undefined) {
       assertExistingOutputBinding(existingOutput, execution, run);
-      return existingOutput;
+      return outcomeFromOutput(existingOutput);
     }
     const effectiveNotAfter = earlierDeadline(
       execution.deadlineAt,
       notAfter,
     );
+    let sealStarted = false;
     try {
       const view = await readBoundAuthoritativeSession(
         this.#client,
@@ -3392,6 +3505,33 @@ export class M1RunCoordinator {
           "Kandev candidate or local worktree changed while the diff was collected",
         );
       }
+      const kandevChanged = Object.keys(diff.files).length > 0;
+      const localChanged = afterLocal.patchBytes.byteLength > 0;
+      if (kandevChanged !== localChanged) {
+        throw new Error(
+          "Kandev cumulative diff and the local worktree disagree about file changes",
+        );
+      }
+      const expectedBaseCommit = requiredExecutionMetadata(
+        execution,
+        "expected_base_commit",
+      );
+      if (!kandevChanged) {
+        if (run.taskKind !== "agent_request") {
+          throw new Error("Kandev implementation turn produced no file changes");
+        }
+        if (
+          afterLocal.statusBytes.byteLength !== 0 ||
+          afterLocal.headCommit !== expectedBaseCommit ||
+          diff.baseCommit !== expectedBaseCommit ||
+          diff.headCommit !== expectedBaseCommit ||
+          diff.totalCommits !== 0
+        ) {
+          throw new Error(
+            "Text-only Agent Turn did not leave the repository at its frozen clean base",
+          );
+        }
+      }
       if (
         shouldAbort() ||
         collectionDeadlineExpired(execution, effectiveNotAfter)
@@ -3402,7 +3542,8 @@ export class M1RunCoordinator {
         execution,
         afterView,
       );
-      const sealed = await this.#sealCandidateSession(
+      sealStarted = true;
+      const sealed = await this.#sealOutcomeSession(
         execution,
         effectiveNotAfter,
       );
@@ -3415,6 +3556,54 @@ export class M1RunCoordinator {
           "Kandev candidate changed while its Session was being sealed",
         );
       }
+      const sharedMetadata = {
+        adapter_id: ADAPTER_ID,
+        external_task_id: execution.externalTaskId,
+        external_session_id: execution.externalSessionId,
+        raw_prompt_digest: executionPromptDigest(execution),
+        runtime_config_digest: executionRuntimeDigest(execution),
+        seal_provenance_digest: candidateProvenanceFingerprint(
+          execution,
+          sealed.view,
+        ),
+        sealed_worktree_fingerprint: sealed.local.fingerprint,
+      } as const;
+
+      if (!kandevChanged) {
+        const response = extractFinalAgentOutcome(sealed.view.messages);
+        if (response.kind !== "answer") {
+          throw new Error(
+            "Kandev Agent Turn produced neither a verified patch nor a final text response",
+          );
+        }
+        const responseRef = this.#artifacts.put(
+          "agent/text-response",
+          response.text,
+          {
+            logicalId: `${run.runId}:agent-response`,
+            revision: run.baseContext.revision,
+          },
+        );
+        const output = this.#kernel.recordOutputOnce(run.runId, {
+          basedOn: run.baseContext,
+          artifact: responseRef,
+          artifactBytes: response.text,
+          agentSessionId: execution.externalSessionId,
+          agentTurnId: executionTargetTurnId(execution),
+          summary: response.text,
+          metadata: {
+            ...sharedMetadata,
+            outcome_kind: "agent_response",
+            response_message_id: response.messageId,
+            response_digest: responseRef.digest,
+          },
+          ...(effectiveNotAfter === undefined
+            ? {}
+            : { notAfter: effectiveNotAfter }),
+        });
+        return outcomeFromOutput(output);
+      }
+
       const diffBytes = canonicalJson(diff);
       const kandevDiffRef = this.#artifacts.put(
         "candidate/kandev-diff",
@@ -3447,7 +3636,7 @@ export class M1RunCoordinator {
         },
       );
 
-      return this.#kernel.recordOutputOnce(run.runId, {
+      const output = this.#kernel.recordOutputOnce(run.runId, {
         basedOn: run.baseContext,
         artifact: manifestRef,
         artifactBytes: manifestBytes,
@@ -3455,23 +3644,16 @@ export class M1RunCoordinator {
         agentTurnId: executionTargetTurnId(execution),
         summary: `Kandev candidate with ${Object.keys(diff.files).length} changed file(s).`,
         metadata: {
-          adapter_id: ADAPTER_ID,
-          external_task_id: execution.externalTaskId,
-          external_session_id: execution.externalSessionId,
+          ...sharedMetadata,
+          outcome_kind: "candidate",
           diff_digest: patchRef.digest,
           kandev_diff_digest: kandevDiffRef.digest,
-          raw_prompt_digest: executionPromptDigest(execution),
-          runtime_config_digest: executionRuntimeDigest(execution),
-          seal_provenance_digest: candidateProvenanceFingerprint(
-            execution,
-            sealed.view,
-          ),
-          sealed_worktree_fingerprint: sealed.local.fingerprint,
         },
         ...(effectiveNotAfter === undefined
           ? {}
           : { notAfter: effectiveNotAfter }),
       });
+      return { kind: "candidate", output };
     } catch (error) {
       const deadlineExceeded =
         error instanceof OutputDeadlineExceededError ||
@@ -3481,15 +3663,18 @@ export class M1RunCoordinator {
           run.runId,
           deadlineExceeded ? "CANCELLED" : "FAILED",
           deadlineExceeded
-            ? "M1 candidate collection deadline exceeded"
-            : "M1 candidate collection failed",
+            ? "M1 outcome collection deadline exceeded"
+            : "M1 outcome collection failed",
         );
       } finally {
-        await this.#stopTaskSessionsBestEffort(
-          execution.externalTaskId,
-          [execution.externalSessionId],
-          "GameStudioFlow rejected an unstable or incomplete M1 candidate",
-        );
+        if (!sealStarted) {
+          await this.#stopTaskSessionsBestEffort(
+            execution.externalTaskId,
+            [execution.externalSessionId],
+            "GameStudioFlow rejected an unstable or incomplete M1 outcome",
+            [execution.externalSessionId],
+          );
+        }
       }
       if (error instanceof OutputDeadlineExceededError) {
         throw new KandevRunDeadlineExceededError(run.runId);
@@ -3498,10 +3683,10 @@ export class M1RunCoordinator {
     }
   }
 
-  async waitForCandidate(
+  async waitForOutcome(
     run: RunEnvelope,
     options: WaitForCandidateOptions,
-  ): Promise<OutputEnvelope> {
+  ): Promise<M1RunOutcome> {
     if (!Number.isSafeInteger(options.timeoutMs) || options.timeoutMs < 1) {
       throw new Error("timeoutMs must be a positive integer");
     }
@@ -3546,7 +3731,7 @@ export class M1RunCoordinator {
       throw new KandevRunDeadlineExceededError(run.runId);
     }
 
-    return new Promise<OutputEnvelope>((resolve, reject) => {
+    return new Promise<M1RunOutcome>((resolve, reject) => {
       let settled = false;
       let reconciling = false;
       let deadlineTriggered = false;
@@ -3561,8 +3746,8 @@ export class M1RunCoordinator {
       };
 
       const finish = (
-        callback: (value: OutputEnvelope) => void,
-        value: OutputEnvelope,
+        callback: (value: M1RunOutcome) => void,
+        value: M1RunOutcome,
       ): void => {
         if (settled) return;
         settled = true;
@@ -3582,12 +3767,12 @@ export class M1RunCoordinator {
           const current = await this.reconcile(run.runId);
           if (settled) return;
           if (current.state === "CANDIDATE_READY") {
-            const output = await this.#collectCandidate(
+            const outcome = await this.#collectOutcome(
               run,
               () => deadlineTriggered,
               new Date(effectiveDeadline).toISOString(),
             );
-            finish(resolve, output);
+            finish(resolve, outcome);
           } else if (
             current.state === "FAILED" ||
             current.state === "CANCELLED"
@@ -3631,15 +3816,113 @@ export class M1RunCoordinator {
     });
   }
 
+  async waitForCandidate(
+    run: RunEnvelope,
+    options: WaitForCandidateOptions,
+  ): Promise<OutputEnvelope> {
+    const outcome = await this.waitForOutcome(run, options);
+    if (outcome.kind !== "candidate") {
+      throw new Error("M1 Agent Turn produced a text response, not a candidate");
+    }
+    return outcome.output;
+  }
+
   async cancel(runId: string, reason = "cancelled by GameStudioFlow"): Promise<void> {
     const execution = this.#kernel.execution(runId);
-    this.#terminalizeIfBound(runId, "CANCELLED", reason);
+    const deadline = Date.now() + CANCELLATION_SETTLE_TIMEOUT_MS;
+    let initialError: unknown;
+    let cancelError: unknown;
+    let stopError: unknown;
+    let shouldCancelTurn = false;
+
     try {
-      await this.#client.cancelTurn(execution.externalSessionId);
-    } finally {
+      const [view, status] = await Promise.all([
+        readBoundAuthoritativeSession(this.#client, execution),
+        this.#client.getTaskSessionStatus(
+          execution.externalTaskId,
+          execution.externalSessionId,
+        ),
+      ]);
+      shouldCancelTurn =
+        status.isAgentRunning ||
+        view.session.foregroundActivity === "generating" ||
+        view.session.foregroundActivity === "background";
+      if (
+        view.session.normalizedState === "cancelled" &&
+        status.normalizedState === "cancelled" &&
+        !status.isAgentRunning &&
+        view.session.activeSubagentCount === 0 &&
+        view.session.foregroundActivity !== "generating" &&
+        view.session.foregroundActivity !== "background"
+      ) {
+        this.#terminalizeIfBound(runId, "CANCELLED", reason);
+        return;
+      }
+    } catch (error) {
+      // A failed preflight is not proof that an active turn exists. The
+      // force-stop below can still terminate an active agent without risking
+      // Kandev's idle-cancel path creating a new empty turn.
+      initialError = error;
+    }
+
+    if (shouldCancelTurn) {
+      try {
+        await this.#client.cancelTurn(execution.externalSessionId);
+      } catch (error) {
+        cancelError = error;
+      }
+    }
+    try {
       await this.#client.stopSession(execution.externalSessionId, {
         reason,
         force: true,
+      });
+    } catch (error) {
+      // The stop response may be lost after the server accepted it. Resolve
+      // the result only from authoritative observations below.
+      stopError = error;
+    }
+
+    let previousQuiescent = false;
+    let observationError: unknown;
+    for (;;) {
+      try {
+        const [view, status] = await Promise.all([
+          readBoundAuthoritativeSession(this.#client, execution),
+          this.#client.getTaskSessionStatus(
+            execution.externalTaskId,
+            execution.externalSessionId,
+          ),
+        ]);
+        const quiescent =
+          view.session.normalizedState === "cancelled" &&
+          status.normalizedState === "cancelled" &&
+          !status.isAgentRunning &&
+          view.session.activeSubagentCount === 0 &&
+          view.session.foregroundActivity !== "generating" &&
+          view.session.foregroundActivity !== "background";
+        if (quiescent && previousQuiescent) {
+          this.#terminalizeIfBound(runId, "CANCELLED", reason);
+          return;
+        }
+        previousQuiescent = quiescent;
+        observationError = undefined;
+      } catch (error) {
+        observationError = error;
+        previousQuiescent = false;
+      }
+
+      if (Date.now() >= deadline) {
+        throw new Error(
+          `M1 could not prove Kandev Session cancellation for run ${runId}`,
+          {
+            cause:
+              observationError ?? stopError ?? cancelError ?? initialError,
+          },
+        );
+      }
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, LAUNCH_READINESS_POLL_MS);
       });
     }
   }
@@ -3778,6 +4061,7 @@ export class M1RunCoordinator {
     taskId: string,
     knownSessionIds: readonly string[],
     reason: string,
+    sessionsWithCompletedTurns: readonly string[] = [],
   ): Promise<void> {
     const sessionIds = new Set(knownSessionIds);
     try {
@@ -3786,26 +4070,38 @@ export class M1RunCoordinator {
     } catch {
       // The known Session ID remains sufficient for a direct cleanup attempt.
     }
-    await this.#stopSessionIdsBestEffort([...sessionIds], reason);
+    await this.#stopSessionIdsBestEffort(
+      [...sessionIds],
+      reason,
+      new Set(sessionsWithCompletedTurns),
+    );
   }
 
   async #stopSessionIdsBestEffort(
     sessionIds: readonly string[],
     reason: string,
+    sessionsWithCompletedTurns: ReadonlySet<string> = new Set(),
   ): Promise<void> {
     for (const sessionId of new Set(sessionIds)) {
-      await this.#stopSessionBestEffort(sessionId, reason);
+      await this.#stopSessionBestEffort(
+        sessionId,
+        reason,
+        !sessionsWithCompletedTurns.has(sessionId),
+      );
     }
   }
 
   async #stopSessionBestEffort(
     sessionId: string,
     reason: string,
+    cancelTurn = true,
   ): Promise<void> {
-    try {
-      await this.#client.cancelTurn(sessionId);
-    } catch {
-      // Best effort: session.stop remains the final safety action.
+    if (cancelTurn) {
+      try {
+        await this.#client.cancelTurn(sessionId);
+      } catch {
+        // Best effort: session.stop remains the final safety action.
+      }
     }
     try {
       await this.#client.stopSession(sessionId, {

@@ -83,9 +83,10 @@ M1 使用的动作：
 | `task.subscribe` | 请求 | 接收 Task 变化 |
 | `session.subscribe` | 请求 | 接收 Session/turn/message 变化 |
 | `session.launch` | 请求 | `prepare` 创建 worktree；`start_created` 启动已绑定 Session |
-| `agent.cancel` | 请求 | 取消当前 turn，保留 Session |
+| `agent.cancel` | 请求 | 仅在当前 turn 仍可能运行的 deadline/人工取消路径中使用 |
 | `permission.respond` | 请求 | 转发人已选择的一次权限选项 |
-| `session.stop` | 请求 | deadline 后终止 Session |
+| `session.stop` | 请求 | 终止 Session；正常候选封存只发送一次 |
+| `task.session.status` | 请求 | stop 后只读确认 Session 状态与 `is_agent_running` |
 | `session.cumulative_diff` | 请求 | 从 executor 拉回候选 Diff |
 | `session.turn.completed` | 通知 | 触发 Session REST 回读 |
 | `session.state_changed` | 通知 | 触发 Session REST 回读 |
@@ -106,7 +107,9 @@ M1 首个别名为 `codex`，解析到 Kandev agent type `codex-acp`。可执行
 4. 操作者显式提供 `exec-worktree` 与非空 executor profile ID；
 5. WebSocket 能建立连接，所有 HTTP/WS 响应通过结构校验；
 6. Session 回读包含必需的 `active_subagent_count` 和权威 worktree 身份；
-   `foreground_activity` 存在时也必须通过结构校验。
+   `foreground_activity` 存在时也必须通过结构校验；
+7. `task.session.status` 必须返回匹配的 Task/Session ID、受支持的 Session state
+   和布尔型 `is_agent_running`。
 
 Adapter 对消息 author/type、Session/turn 状态、Diff/file status、响应字段集合和
 完整小写 Git OID 使用闭集校验；新增或未知值不会被自动映射成“安全默认值”。
@@ -213,8 +216,10 @@ execution 状态倒退。
    `git diff --no-ext-diff --no-textconv --binary --full-index <base> --`
    生成权威 raw-byte patch。M1 的新增文件必须先 commit；仅 stage 或
    `git add -N` 仍按 untracked 拒绝；
-10. 记录前反复 cancel/force-stop，直到权威 Session 为 `CANCELLED`、无活动
-    subagent/foreground，且连续两次本地 Git 指纹相同；
+10. 记录前不再取消已经完成的 turn；只发送一次 `session.stop(force:true)`，
+    随后只读轮询，直到权威 Session 与 `task.session.status` 均为 `CANCELLED`、
+    `is_agent_running=false`、无活动 subagent/foreground，且连续两次本地 Git
+    指纹相同；stop 响应丢失时也不得盲目发送第二次；
 11. host Git patch、Kandev Diff 快照和 Candidate manifest 写入本地内容寻址存储
     （CAS），manifest 通过 Kernel `recordOutputOnce` 绑定到原 Run，并保存 seal
     receipt。
@@ -228,10 +233,11 @@ Coordinator 使用的 Kernel port 故意不暴露 `promote()`。Kandev 完成后
 终态、prompt/runtime/turn 和 worktree 指纹仍一致时接受它。未来 Promotion
 入口必须紧邻 Gate 调用 `verifyPromotionFreshness`。
 
-这个“seal”不是不可逆进程封印：当前 `session.stop` ACK 只表示异步停止已受理，
-没有权威的 executor-process-exited 证明；持有同一 PAT 的操作者仍可能
+这个“seal”不是不可逆进程封印：Bridge 会要求 `task.session.status` 的当前
+Kandev liveness probe 返回 `is_agent_running=false`，但固定版本可能在异步 runtime
+teardown 完成前就返回该值；持有同一 PAT 的操作者也仍可能在之后
 resume/spawn/mutate。部署方必须把它视为可信单操作者约束，直到 upstream 提供
-受限模式和不可恢复/不可再启动的终态。
+可等待的 teardown receipt、受限模式和不可恢复/不可再启动的终态。
 
 ## 权限与澄清
 
@@ -280,15 +286,17 @@ executor 已退出且 Session 不可恢复的终态。事后拒绝 Output 只是
 ## Timeout 与取消
 
 Kandev 当前没有可供 Bridge 依赖的全 Run deadline。Bridge 自己设置 deadline；
-到期后先发送 `agent.cancel`，再强制 `session.stop`，最后回读并投影终态。
-手动取消走相同的 cancel/stop/reconcile 顺序。
+到期或手动取消时先回读权威 turn/activity：只有 turn 确实可能仍在运行时才发送
+`agent.cancel`；随后最多发送一次 `session.stop(force:true)`，最后只读回读并投影
+终态。已完成或没有 active turn 的 Session 不发送 cancel，避免固定 Kandev 创建
+额外空 turn。
 
 服务启动时，Supervisor 在 HTTP listener 之前列出所有非终态 Kandev execution：
 缺失或已过期的持久 deadline 会被取消；未到期 execution 会重新订阅、按秒
 reconcile，并在 `CANDIDATE_READY` 时从 Kernel 重建 RunEnvelope 继续收集。原绝对
 deadline 不会因重启延长。单个 Run 的订阅恢复失败不会中止整个启动恢复：
-Supervisor 会重新建立控制连接、尝试 cancel/force-stop，并继续处理后续 Run；
-后台清理失败会在本进程内重试。
+Supervisor 会重新建立控制连接、权威回读活动状态，仅在 Agent 活动时取消 turn，
+再执行 force-stop 收敛，并继续处理后续 Run；后台清理失败会在本进程内重试。
 
 Supervisor 只在启动快照中接管已有 execution，不会周期扫描并接管另一个仍在运行
 的 `m1:slice` 后来创建的 Run；当前没有持久 ownership lease，双重 collector
@@ -334,18 +342,15 @@ manifest 引用外部内容摘要，而不是提高 WebSocket 内存上限。
 
 ## 当前实机验证边界
 
-精确 pin 的 Kandev 已在当前 VM 构建并通过 Codex ACP capability probe。真实
-探针成功建立 Task、唯一 Session、独立 worktree、base commit、raw prompt、
-runtime/turn 与 Context 绑定；一次停在未解决权限请求，另一次只在人审后转发
-`allow_once`，但当前 VM 仍不能创建嵌套
-bubblewrap/user-namespace/host-proxy sandbox，因而无法执行 Codex 命令。Kernel
-分别失败关闭，没有 Output；提交前默认 prompt 探针又用 `c7cc…` hidden-prompt
-pin 完成一次两阶段绑定，并在内建 plan 权限请求上按 deadline 关闭。该探针发现
-的四工具 denylist 漏项随后已替换为完整 `*_kandev` 拒绝策略和可见 prompt
-禁令，并有负面契约测试覆盖；加固后未在本 VM 再跑 Agent。三次探针的
-source/worktree 均保持干净。
+2026-07-30，精确 pin 的 Kandev 已在 M4 Mac 上由原生非特权进程运行，Codex 使用
+Seatbelt sandbox，Mattermost/Bridge 使用 Docker Desktop。真实切片完成 Task、唯一
+Session、独立 worktree、base commit、raw prompt/runtime/turn 绑定、代码修改、
+测试、一次 stop 后只读收敛和 Candidate 收集；两次 Run 均进入
+`CANDIDATE_READY`，Kernel 保存了两个 `bytes_verified=1` 的非空 Output。
 
-因此自动化契约和 fail-closed 路径已验证，但“真实 Agent 修改仓库并生成候选”的
-M1 完成标准尚未满足。应在支持 Codex 普通 `workspace-write` sandbox 的
-Linux Host 上重跑，不应以 blanket full access 绕过隔离。完整记录见
-[M1 Runtime Probe](evidence/m1-runtime-probe.md)。
+这达到私有单 Agent 的功能验证标准，并证明 Mac 不是 sandbox、网络或同路径挂载的
+阻塞项。它仍不是生产隔离证明：固定 Kandev 的内建工具能力、无版本 ACP 启动、
+异步 teardown 和可再次 resume 的 Session 等限制仍然存在。较早的 2026-07-28
+Linux 嵌套 VM 失败关闭记录保留在
+[M1 Runtime Probe](evidence/m1-runtime-probe.md)，但其中“需要 Linux Host 才能完成”
+的环境结论已被本次 Mac 验证取代。

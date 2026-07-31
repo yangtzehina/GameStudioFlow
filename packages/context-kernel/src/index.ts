@@ -80,6 +80,11 @@ export interface RecordedEvidence {
   evidenceSetDigest: Sha256Digest;
 }
 
+export interface StartRunOnceReceipt {
+  readonly run: RunEnvelope;
+  readonly duplicate: boolean;
+}
+
 export type RunExecutionState =
   | "CREATED"
   | "STARTING"
@@ -801,6 +806,141 @@ export class ContextKernel {
       taskKind,
       createdAt,
     };
+  }
+
+  /**
+   * Atomically binds an external operation receipt to one Run. A caller can
+   * recover after losing its own transport receipt without creating a second
+   * Run, provided it reuses the same key and canonical request digest.
+   */
+  lookupStartRunReceipt(
+    idempotencyKey: string,
+    requestDigest: Sha256Digest,
+  ): StartRunOnceReceipt | undefined {
+    assertNonEmpty(idempotencyKey, "idempotencyKey");
+    assertDigest(requestDigest, "requestDigest");
+    const existing = this.#db.prepare(`
+      SELECT request_digest, response_json
+      FROM command_receipts
+      WHERE idempotency_key = ?
+    `).get(idempotencyKey) as SqlRow | undefined;
+    if (existing === undefined) return undefined;
+    if (digestText(existing, "request_digest") !== requestDigest) {
+      throw new Error(
+        "Run idempotency key was reused with a different request.",
+      );
+    }
+    const response = JSON.parse(text(existing, "response_json")) as {
+      readonly operation?: unknown;
+      readonly runId?: unknown;
+    };
+    if (
+      response.operation !== "start_run" ||
+      typeof response.runId !== "string"
+    ) {
+      throw new Error("Run idempotency receipt has an invalid response.");
+    }
+    return { run: this.run(response.runId), duplicate: true };
+  }
+
+  startRunOnce(
+    proposalId: string,
+    agent: AgentRef | string,
+    taskKind: string,
+    idempotencyKey: string,
+    requestDigest: Sha256Digest,
+  ): StartRunOnceReceipt {
+    const normalizedAgent = normalizeAgentRef(agent);
+    assertNonEmpty(taskKind, "taskKind");
+    assertNonEmpty(idempotencyKey, "idempotencyKey");
+    assertDigest(requestDigest, "requestDigest");
+
+    this.#db.exec("BEGIN IMMEDIATE");
+    try {
+      const existing = this.#db.prepare(`
+        SELECT request_digest, response_json
+        FROM command_receipts
+        WHERE idempotency_key = ?
+      `).get(idempotencyKey) as SqlRow | undefined;
+      if (existing !== undefined) {
+        if (digestText(existing, "request_digest") !== requestDigest) {
+          throw new Error(
+            "Run idempotency key was reused with a different request.",
+          );
+        }
+        const response = JSON.parse(text(existing, "response_json")) as {
+          readonly operation?: unknown;
+          readonly runId?: unknown;
+        };
+        if (
+          response.operation !== "start_run" ||
+          typeof response.runId !== "string"
+        ) {
+          throw new Error("Run idempotency receipt has an invalid response.");
+        }
+        const run = this.run(response.runId);
+        this.#db.exec("COMMIT");
+        return { run, duplicate: true };
+      }
+
+      const state = this.proposalState(proposalId);
+      const runId = `run_${randomUUID()}`;
+      const createdAt = now();
+      const requiredEvidenceKinds =
+        state.desiredContext.manifest.promotionPolicy.requiredEvidenceKinds;
+      const requireApproval =
+        state.desiredContext.manifest.promotionPolicy.requireApproval;
+      const run: RunEnvelope = {
+        protocolVersion: PROTOCOL_VERSION,
+        runId,
+        proposalId,
+        baseContext: {
+          revision: state.desiredContext.revision,
+          digest: state.desiredContext.digest,
+        },
+        baseResultGeneration: state.resultGeneration,
+        requiredEvidenceKinds,
+        requireApproval,
+        agent: normalizedAgent,
+        taskKind,
+        createdAt,
+      };
+
+      this.#db.prepare(`
+        INSERT INTO runs (
+          run_id, proposal_id, base_revision, base_digest,
+          base_result_generation, agent_json, required_evidence_json,
+          require_approval, evidence_set_digest, state, task_kind, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)
+      `).run(
+        runId,
+        proposalId,
+        run.baseContext.revision,
+        run.baseContext.digest,
+        run.baseResultGeneration,
+        canonicalJson(normalizedAgent),
+        canonicalJson(requiredEvidenceKinds),
+        requireApproval ? 1 : 0,
+        sha256Digest([]),
+        taskKind,
+        createdAt,
+      );
+      this.#db.prepare(`
+        INSERT INTO command_receipts (
+          idempotency_key, request_digest, response_json, created_at
+        ) VALUES (?, ?, ?, ?)
+      `).run(
+        idempotencyKey,
+        requestDigest,
+        canonicalJson({ operation: "start_run", runId }),
+        createdAt,
+      );
+      this.#db.exec("COMMIT");
+      return { run, duplicate: false };
+    } catch (error) {
+      this.#db.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   bindExecution(runId: string, input: BindExecutionInput): RunExecution {
@@ -2218,6 +2358,22 @@ export class ContextKernel {
     if (row.based_on_revision === null || row.based_on_revision === undefined) {
       return { ready: false, reason: "missing_output", row };
     }
+    const outputEnvelopeJson = optionalText(row, "output_envelope_json");
+    let outputEnvelope: OutputEnvelope | undefined;
+    if (outputEnvelopeJson !== null) {
+      try {
+        outputEnvelope = JSON.parse(outputEnvelopeJson) as OutputEnvelope;
+      } catch {
+        outputEnvelope = undefined;
+      }
+    }
+    if (outputEnvelope === undefined) {
+      return { ready: false, reason: "invalid_output", row };
+    }
+    const outcomeKind = outputEnvelope.metadata?.outcome_kind;
+    if (outcomeKind !== undefined && outcomeKind !== "candidate") {
+      return { ready: false, reason: "non_promotable_output", row };
+    }
     if (executionState !== null) {
       const executionSessionId = optionalText(
         row,
@@ -2235,15 +2391,6 @@ export class ContextKernel {
         row,
         "execution_external_runtime_digest",
       );
-      const outputEnvelopeJson = optionalText(row, "output_envelope_json");
-      let outputEnvelope: OutputEnvelope | undefined;
-      if (outputEnvelopeJson !== null) {
-        try {
-          outputEnvelope = JSON.parse(outputEnvelopeJson) as OutputEnvelope;
-        } catch {
-          outputEnvelope = undefined;
-        }
-      }
       if (
         executionSessionId === null ||
         executionTurnId === null ||
@@ -2293,11 +2440,19 @@ export class ContextKernel {
         row,
       };
     }
-    const presentKinds = new Set(evidence.map((item) => item.kind));
+    // A required verification kind is promotion-grade only when it comes from
+    // the trusted CI ingress. Agent, human and system records may still be
+    // retained as supplemental evidence, but they cannot satisfy a frozen
+    // promotion policy by asserting that their own checks passed.
+    const trustedPresentKinds = new Set(
+      evidence
+        .filter((item) => item.passed && item.producer.kind === "ci")
+        .map((item) => item.kind),
+    );
     if (
       evidence.length === 0 ||
       evidence.some((item) => !item.passed) ||
-      requiredKinds.some((kind) => !presentKinds.has(kind)) ||
+      requiredKinds.some((kind) => !trustedPresentKinds.has(kind)) ||
       evidence.some(
         (item) =>
           item.runId !== runId ||

@@ -1,12 +1,19 @@
-# M1 Runtime Probe
+# M1 Runtime Probe（历史 Linux 嵌套 VM）
 
 日期：2026-07-28
 
+> 历史记录说明（2026-07-30）：本文保留的是早期 Linux 嵌套 VM 的失败关闭探针，
+> 不再代表当前可行性结论。后续在 M4 Mac 上使用原生 Kandev、Codex Seatbelt 和
+> Docker Desktop Bridge 已两次生成 `bytes_verified=1` 的非空 Candidate。最新结论
+> 见 [M1 Mac 原生验证](m1-macos-native-validation.md)、
+> [M1 Kandev 契约](../m1-kandev-contract.md#当前实机验证边界) 与
+> [开发路线](../roadmap.md)。
+
 ## 结论
 
-真实 Kandev/Codex 路径已经验证 M1 的两阶段启动、独立 worktree、冻结 Context、
+截至 2026-07-28，真实 Kandev/Codex 路径已经验证 M1 的两阶段启动、独立 worktree、冻结 Context、
 raw prompt/runtime/turn 绑定和失败关闭；“Codex 修改示例仓库、运行测试并生成
-非空候选”仍未完成。当前 VM 在 Codex 创建嵌套 Linux
+非空候选”在该 Linux VM 中仍未完成。当时的 VM 在 Codex 创建嵌套 Linux
 bubblewrap/user-namespace/host-proxy sandbox 时失败，而不是 Kandev 能力发现
 失败。
 
@@ -30,7 +37,7 @@ bubblewrap/user-namespace/host-proxy sandbox 时失败，而不是 Kandev 能力
   外部 MCP；
 - `exec-worktree` executor、空 hook/script 的本地 Repository、无 prompt/profile/
   event/auto-advance 的中性 Workflow step；
-- Kandev 服务只绑定 loopback。当前 VM 没有 Docker/Podman/systemd，因此没有
+- Kandev 服务只绑定 loopback。当时的 Linux VM 没有 Docker/Podman/systemd，因此没有
   runtime 验证 Compose。
 
 `kandev@0.82.0` release 缺少本契约需要的 Session live-activity 字段，也早于
@@ -53,8 +60,9 @@ upstream 多用户授权修复，不能替代上述 pin。
 5. 回读并原子固定唯一 target turn、完整 raw prompt digest 与 runtime snapshot
    digest。
 
-这证明当前 Adapter/Coordinator 可以对真实 Kandev 控制面建立所需绑定。它不证明
-Agent 已经成功执行命令。
+这些 2026-07-28 探针证明当时的 Adapter/Coordinator 可以对真实 Kandev 控制面
+建立所需绑定；这组旧 VM 探针本身不证明 Agent 已经成功执行命令。后续 Mac
+Seatbelt 实机执行与非空 Candidate 证据见文首链接。
 
 ### 三次真实尝试
 
@@ -74,14 +82,14 @@ turn 已完成、无 open turn、无活动 subagent/foreground/background、消�
 并再次证明未决的内建 Task MCP 权限不会被当成 Candidate。它也暴露了原先只拒绝
 四个跨 Task 工具的漏项；随后实现已改为拒绝所有持久化 `*_kandev` 调用，并在
 可见冻结 prompt 中明确禁止调用这些工具。这个加固有负面契约测试覆盖，但没有在
-本 VM 再做第四次 Agent 探针。
+该 Linux VM 再做第四次 Agent 探针。
 
-## 尚未验证与信任边界
+## 截至 2026-07-28 尚未验证的项目与信任边界
 
-- 没有成功的 Codex 文件修改、测试、非空 host Git patch、Kandev cumulative
-  Diff 或 Candidate manifest 实机样本；
-- 没有实机走到候选 seal：cancel/force-stop、远端 `CANCELLED`、连续 worktree
-  指纹和 seal receipt 目前只有自动化覆盖；
+- 当时没有成功的 Codex 文件修改、测试、非空 host Git patch、Kandev cumulative
+  Diff 或 Candidate manifest 实机样本；这些项目已由后续 Mac 实机验证覆盖；
+- 当时没有实机走到候选 seal：cancel/force-stop、远端 `CANCELLED`、连续 worktree
+  指纹和 seal receipt 只有自动化覆盖；后续 Mac 验证已经走通正常封存路径；
 - Kandev `session.stop` ACK 是异步停止受理，不是权威进程退出证明；
 - 精确 pin Kandev 源码并不会 pin 它用 `npx` 解析的 ACP bridge 包；当前
   Coordinator 也没有保存或核验 bridge package 版本/制品 digest。生产化必须让
@@ -104,28 +112,31 @@ turn 已完成、无 open turn、无活动 subagent/foreground/background、消�
   ownership lease，异常 CLI 退出后需重启 Bridge 触发 adoption；
 - unknown `start_created` 有 95 秒 fence；Task 创建结果未知、迟到的 `prepare`
   和 cleanup-intent 落盘前崩溃仍未闭合；后台 cleanup retry intent 也只在内存；
-- 没有 CI Evidence、Mattermost 认证审批、Promotion/outbox 投递；这些属于后续
-  里程碑。
+- 当时没有 CI Evidence、Mattermost 认证审批、Promotion/outbox 投递。当前
+  Mattermost 审批与 outbox 已实现，但缺少可信 CI Evidence 时仍按设计 `HOLD`；
+  Promotion 不执行 commit、push 或 PR。
 
-因此本记录支持的是“M1 安全基础按预期失败关闭”，不是 M1 完成或生产就绪声明。
+因此本文的历史记录只支持“M1 安全基础按预期失败关闭”。2026-07-30 的 Mac
+验证已达到可信单用户私有验证标准，但仍不是多用户生产就绪声明。
 
-## 阻塞诊断
+## 历史 Linux VM 阻塞诊断
 
 Codex 在 Linux 上的普通隔离依赖 bubblewrap、unprivileged user namespace 和当前
-运行环境的 host-proxy routing bridge。该 VM 已处于外层 sandbox；真实尝试的所有
+运行环境的 host-proxy routing bridge。当时的 VM 已处于外层 sandbox；真实尝试的所有
 本地命令都在准备嵌套 bridge/sandbox 时失败。更换 `CODEX_HOME`、清理网络相关
 环境变量或移动 cwd 没有改变结果，说明问题不在 fixture、冻结 prompt 或 Kandev
 worktree 绑定。
 
 不应以 `agent-full-access` 或 auto-approve 把基础设施限制伪装成 M1 成功；那会
-扩大 Agent 对当前 VM 的访问范围，并越过本次授权与安全边界。
+扩大 Agent 对该 Linux VM 的访问范围，并越过本次授权与安全边界。
 
-## 下一次验证
+## 当时计划的下一次验证
 
-在支持正常 Codex sandbox 的 Linux Host 上：
+当时计划在支持正常 Codex sandbox 的 Host 上执行以下步骤。2026-07-30 的 Mac
+Seatbelt 验证已经完成第 1、3～6 步中的功能路径；其余生产加固仍有效：
 
-1. 先用最小 Codex `workspace-write` 命令验证 bubblewrap、user namespace 与
-   host-proxy bridge；
+1. 在 Linux 可移植性回归中用最小 Codex `workspace-write` 命令验证 bubblewrap、
+   user namespace 与 host-proxy bridge；这不再是 Mac 可用性的前置条件；
 2. 锁定 ACP bridge 精确版本和制品 digest，验证 Kandev 实际启动的就是该制品，
    并把 attestation 固定进 Run；
 3. 私网运行精确 pin 的 Kandev，并为 Bridge 以相同绝对路径稀疏只读挂载 source
@@ -140,5 +151,6 @@ worktree 绑定。
    校验；
 8. 验证缺少可信 CI Evidence/Approval 时 Gate 仍返回 `HOLD`。
 
-在第 6 步成功、并为内建 Task MCP 与不可逆停止找到 upstream 限制或明确可信部署
-方案之前，M1 不应标记完成。
+第 6 步现已在 Mac 成功，因此 M1 可以标记为“可信单用户私有验证可用”；在为内建
+Task MCP 与不可逆停止找到 upstream 限制或明确可信部署方案之前，仍不得标记为
+生产就绪。

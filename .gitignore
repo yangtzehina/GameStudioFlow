@@ -6,6 +6,14 @@ coverage/
 *.sqlite-shm
 *.sqlite-wal
 .env
+.env.*
+!.env.example
+.npmrc
+.netrc
+*.pem
+*.key
+*.p12
+*.pfx
 .DS_Store
 .idea/
 .vscode/

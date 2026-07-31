@@ -9,10 +9,19 @@ startup and exposes:
 - `GET /healthz` — process liveness.
 - `GET /readyz` — Context Kernel health plus a live Kandev/Codex capability
   probe; returns `503` when either dependency is not ready.
+- `POST /mattermost/actions` — legacy compatibility callback for signed Draft
+  cards created by older deployments; the route is absent unless the bot
+  integration is enabled, and current ingress does not create new cards.
 
-Mattermost commands/webhooks are not implemented yet. Kandev execution is
-currently exposed through the separate bounded `m1:slice` CLI rather than an
-HTTP mutation endpoint.
+With `MATTERMOST_BOT_TOKEN` configured, the service authenticates a dedicated
+Mattermost bot, receives mention events over WebSocket, and replies in the
+source thread. Deterministic `run/status/cancel/candidate/approve/promote`
+commands keep their existing contracts. Any other nonempty addressed text is
+routed to an allowlisted repository and immediately starts a sandboxed
+Kandev/Codex Agent Turn; no Draft or button confirmation is created. The Bridge
+does not classify the request as chat or coding. Codex may return final text or
+work in the isolated worktree, while Mattermost never receives a repository
+path or Kandev credential.
 
 ## Requirements
 
@@ -26,9 +35,22 @@ HTTP mutation endpoint.
 | `DATABASE_PATH` | yes | SQLite Context Kernel database path. |
 | `ARTIFACT_DIRECTORY` | no | Local CAS directory; defaults to an `artifacts` sibling of the database. |
 | `MATTERMOST_URL` | yes | Absolute HTTP(S) base URL for Mattermost. |
+| `MATTERMOST_BOT_TOKEN` | no | Dedicated bot token. If absent, all Mattermost mutation handling stays disabled. |
+| `MATTERMOST_BOT_USERNAME` | bot only | Username belonging to the token; defaults to `gamestudioflow-agent`. |
+| `MATTERMOST_ACTION_URL` | bot only | Legacy Draft callback URL, normally `http://workflow-bridge:8787/mattermost/actions` in Compose; retained for already-issued cards. |
+| `MATTERMOST_ACTION_SECRET` | bot only | Random secret of at least 32 characters used to validate already-issued Draft actions; keep it stable until those cards settle. |
+| `MATTERMOST_ALLOWED_USER_IDS` | bot only | Comma-separated allowlist of authenticated Mattermost user IDs. |
+| `MATTERMOST_ALLOWED_CHANNEL_IDS` | no | Optional comma-separated channel allowlist; empty allows real-time WebSocket handling in visible channels but disables REST backfill. |
+| `MATTERMOST_REPOSITORIES_JSON` | bot only | JSON alias-to-absolute-path map. Paths must be existing descendants of `AGENT_WORKSPACE_ROOT`. |
+| `MATTERMOST_RUN_TIMEOUT_MS` | no | M1 deadline per bot run; defaults to `900000`. |
+| `MATTERMOST_MAX_CONCURRENT_RUNS` | no | Bounded background Kandev concurrency; defaults to `1`. |
+| `MATTERMOST_NLU_URL` / `MATTERMOST_NLU_MODEL` | no | Optional strict-JSON OpenAI-compatible routing endpoint. With one alias, no NLU provider is needed. |
+| `MATTERMOST_NLU_API_KEY` | no | Separate NLU provider key; never reuse Codex CLI ChatGPT login. |
 | `KANDEV_URL` | yes | Absolute HTTP(S) base URL for Kandev. |
 | `KANDEV_TOKEN` | no | Kandev PAT; omit only for a private single-user development instance. |
 | `KANDEV_AGENT_PROFILE_ID` | yes | Exact audited Codex profile used by both `/readyz` and M1 execution; never use auto-approve/full-access. |
+| `KANDEV_WORKSPACE_ID` / `KANDEV_WORKFLOW_ID` / `KANDEV_WORKFLOW_STEP_ID` | bot only | Exact neutral Kandev destination pinned for Mattermost runs. |
+| `KANDEV_EXECUTOR_ID` / `KANDEV_EXECUTOR_PROFILE_ID` | bot only | Must select the audited `exec-worktree` executor and empty safe profile. |
 | `KANDEV_REQUEST_TIMEOUT_MS` | no | Positive HTTP/WS request timeout; defaults to `10000`. |
 | `AGENT_WORKSPACE_ROOT` | yes | Existing narrow absolute root containing source/worktrees; it must not contain the host temporary directory. |
 | `BRIDGE_CONTROL_ROOT` | yes | Existing Bridge-only absolute directory for isolated Git metadata; it must be owner-controlled and outside both the Agent root and host temporary directory. |
@@ -48,9 +70,10 @@ export ARTIFACT_DIRECTORY=/tmp/workflow-bridge-artifacts
 export MATTERMOST_URL=http://127.0.0.1:8065
 export KANDEV_URL=http://127.0.0.1:38429
 export KANDEV_AGENT_PROFILE_ID=<codex-profile-id>
-export AGENT_WORKSPACE_ROOT=/srv/gamestudioflow-agent
+export AGENT_WORKSPACE_ROOT="$HOME/GameStudioFlowAgent"
 install -d -m 0700 "$PWD/.local-bridge-control"
 export BRIDGE_CONTROL_ROOT="$PWD/.local-bridge-control"
+export HOST=127.0.0.1
 npm --workspace @gamestudioflow/workflow-bridge run dev
 ```
 
@@ -60,6 +83,43 @@ Then verify the service:
 curl --fail http://127.0.0.1:8787/healthz
 curl --fail http://127.0.0.1:8787/readyz
 ```
+
+## Mattermost commands
+
+Add the dedicated bot to the intended team and channel, then mention it at the
+start of a message:
+
+```text
+@gamestudioflow-agent run combat Implement perfect parry and run tests
+@gamestudioflow-agent status run_...
+@gamestudioflow-agent candidate run_...
+@gamestudioflow-agent approve run_...
+@gamestudioflow-agent promote run_...
+```
+
+Natural-language input such as `@gamestudioflow-agent 请修改格挡逻辑` starts a
+repository-bound Kandev/Codex Agent Turn immediately after user/channel
+authorization and repository routing. It does not create a new Draft and does
+not wait for a confirmation button. Duplicate Mattermost `post_id` values replay
+the same Turn/Run instead of launching again. Codex decides whether to answer or
+work in the repository: authoritative final text with a clean worktree is
+replied to the source thread without a Candidate, while a verified non-empty Git
+diff enters the existing Candidate path. Empty, incomplete, or unsafe outcomes
+fail closed. The explicit `run <repo> <instruction>` command remains the strict
+code-producing path and still requires a valid Candidate.
+
+The Draft tables, action configuration, and `POST /mattermost/actions` remain
+only so signed cards created before this behavior change can still be confirmed
+or rejected. They are not the default path and no new Draft card is generated.
+
+`approve` records the authenticated Mattermost actor. `promote` only invokes
+the Context Kernel freshness/evidence/approval/CAS gate and replies with the
+decision; it performs no commit, push, PR, or other Git mutation. Until trusted
+CI Evidence is recorded, the expected result is `HOLD` with
+`evidence_failed_or_missing`.
+
+See [Mattermost + Kandev integration](../../docs/mattermost-kandev-integration.md)
+and the standalone [HTML architecture diagram](../../docs/mattermost-kandev-architecture.html).
 
 ## Run the M1 Codex slice
 
@@ -175,13 +235,16 @@ Gitlink/submodule entries are rejected rather than silently ignored. Local
 Bridge/CLI and Kandev executor must share the worktree filesystem at the same
 absolute path.
 
-Before recording Output, the collector repeatedly sends cancel/force-stop,
-requires a `CANCELLED`, quiescent Session, and observes two identical local Git
-fingerprints. It stores the host Git patch, Kandev Diff snapshot, manifest, raw
+Before recording Output, the collector sends exactly one
+`session.stop(force:true)` and never cancels the already-completed target turn.
+It then polls the authoritative Session plus `task.session.status` until the
+Session is `CANCELLED`, `is_agent_running=false`, and all activity is quiescent,
+while observing two identical local Git fingerprints. A lost stop response is
+resolved through those read-only observations rather than a second mutation.
+The collector stores the host Git patch, Kandev Diff snapshot, manifest, raw
 prompt/runtime digests, and a seal receipt in the local CAS/Kernel. This is a
-best-effort quiescence fence, not an irreversible runtime seal:
-Kandev `session.stop` is asynchronous and the current API does not prove the
-executor process has exited. The `verifyPromotionFreshness(runId)` API must be
+best-effort quiescence fence, not an irreversible runtime seal: a PAT holder can
+still resume or mutate the Session later. The `verifyPromotionFreshness(runId)` API must be
 called immediately before a future Promotion entrypoint; no such HTTP
 entrypoint exists yet. After a successful record, the expected state is remote
 Session `CANCELLED` plus Kernel execution `CANDIDATE_READY`; later reconcile
@@ -192,15 +255,18 @@ capability.
 `deadline_at` is persisted with the execution. A later process wait uses the
 earlier of that absolute deadline and its relative timeout, so restarting a
 wait cannot extend the agent's budget. The Kernel enforces the same deadline at
-the final output transaction boundary. Expiry cancels the turn, force-stops the
-Session, and records no candidate.
+the final output transaction boundary. On expiry, the Bridge first reads the
+authoritative Session and liveness state. It cancels the turn only when Agent
+activity is proven, sends at most one force stop per convergence attempt, then
+uses read-only checks to settle the result; it records no uncertain candidate.
 
 At service startup, the M1 supervisor scans open Kernel executions before the
 HTTP listener starts. Missing or expired persisted deadlines are cancelled;
 other executions are re-subscribed, polled, reconciled, and collected when
 candidate-ready under the original absolute deadline. A subscription recovery
-failure is isolated to that Run: the supervisor reconnects, attempts
-cancel/force-stop, retries failed cleanup in memory, and continues recovering
+failure is isolated to that Run: the supervisor reconnects, reads authoritative
+liveness, conditionally cancels an active turn, converges force-stop, retries
+failed cleanup in memory, and continues recovering
 later Runs. This is restart recovery only: the running service does not adopt
 executions created later by a separate live `m1:slice` process because there is
 no persisted ownership lease and two collectors could race sealing. After an
@@ -213,12 +279,12 @@ cleanup decision and the upstream stop call are not durably recovered yet;
 cleanup retry intent is lost if the Bridge crashes.
 
 The checked-in implementation and contract tests cover this foundation, not a
-production-ready boundary. A real code-changing slice has not succeeded in
-this workspace because the current VM cannot create Codex's nested
-bubblewrap/user-namespace/host-proxy sandbox. Run the slice on a Linux host
-where normal Codex `workspace-write` sandboxing works. The default topology may
-still be one machine, with Kandev/Agent native and Mattermost/Bridge
-containerized; do not compensate by enabling blanket full access or
+production-ready boundary. On 2026-07-30 the slice succeeded twice on an Apple
+Silicon Mac with native Kandev/Codex Seatbelt and a containerized Bridge,
+producing non-empty, byte-verified Candidates. Linux remains a supported target
+when normal Codex `workspace-write` sandboxing is available. In either case the
+default topology may be one machine with Kandev/Agent native and
+Mattermost/Bridge containerized; do not enable blanket full access or
 auto-approve.
 
 ## Verify

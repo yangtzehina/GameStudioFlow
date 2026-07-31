@@ -51,6 +51,12 @@ export interface M1ExecutionSupervisorOptions {
   readonly scheduler?: M1SupervisorScheduler;
   readonly pollIntervalMs?: number;
   readonly onBackgroundError?: (error: unknown, runId: string) => void;
+  /**
+   * Returns true when another durable adapter has claimed recovery ownership
+   * for this Run. Claimed executions are deliberately left untouched so two
+   * collectors cannot stop and seal the same Session concurrently.
+   */
+  readonly isRecoveryClaimed?: (execution: RunExecution) => boolean;
 }
 
 export interface M1RecoverySummary {
@@ -95,6 +101,7 @@ export class M1ExecutionSupervisor {
   readonly #scheduler: M1SupervisorScheduler;
   readonly #pollIntervalMs: number;
   readonly #onBackgroundError: (error: unknown, runId: string) => void;
+  readonly #isRecoveryClaimed: (execution: RunExecution) => boolean;
   readonly #deadlineTimers = new Map<string, unknown>();
   readonly #deadlines = new Map<string, number>();
   readonly #pollTimers = new Map<string, unknown>();
@@ -102,6 +109,8 @@ export class M1ExecutionSupervisor {
   readonly #monitored = new Set<string>();
   readonly #deadlineCancelling = new Set<string>();
   readonly #inFlight = new Set<string>();
+  readonly #background = new Set<Promise<void>>();
+  #subscriptionsClosed = false;
   #started = false;
   #closed = false;
 
@@ -139,6 +148,7 @@ export class M1ExecutionSupervisor {
           }),
         );
       });
+    this.#isRecoveryClaimed = options.isRecoveryClaimed ?? (() => false);
   }
 
   async start(): Promise<M1RecoverySummary> {
@@ -158,6 +168,9 @@ export class M1ExecutionSupervisor {
 
     try {
       for (const execution of executions) {
+        if (this.#isRecoveryClaimed(execution)) {
+          continue;
+        }
         const initialDeadline = deadlineMillis(execution);
         if (initialDeadline === undefined) {
           await this.#cancelOrRetry(
@@ -240,6 +253,19 @@ export class M1ExecutionSupervisor {
   }
 
   close(): void {
+    this.#beginClose();
+    this.#closeSubscriptions();
+  }
+
+  async shutdown(): Promise<void> {
+    this.#beginClose();
+    while (this.#background.size > 0) {
+      await Promise.allSettled([...this.#background]);
+    }
+    this.#closeSubscriptions();
+  }
+
+  #beginClose(): void {
     if (this.#closed) return;
     this.#closed = true;
     for (const handle of this.#deadlineTimers.values()) {
@@ -253,6 +279,11 @@ export class M1ExecutionSupervisor {
     this.#pollTimers.clear();
     this.#monitored.clear();
     this.#deadlineCancelling.clear();
+  }
+
+  #closeSubscriptions(): void {
+    if (this.#subscriptionsClosed) return;
+    this.#subscriptionsClosed = true;
     for (const [runId, dispose] of this.#disposers) {
       try {
         dispose();
@@ -288,7 +319,7 @@ export class M1ExecutionSupervisor {
       const remaining = deadline - this.#scheduler.now();
       if (remaining <= 0) {
         this.#deadlineTimers.delete(runId);
-        void this.#cancelOrRetry(runId, DEADLINE_REASON);
+        this.#trackBackground(this.#cancelOrRetry(runId, DEADLINE_REASON));
         return;
       }
       const handle = this.#scheduler.schedule(
@@ -311,7 +342,7 @@ export class M1ExecutionSupervisor {
     this.#clearPollTimer(runId);
     const handle = this.#scheduler.schedule(() => {
       this.#pollTimers.delete(runId);
-      void this.#poll(runId);
+      this.#trackBackground(this.#poll(runId));
     }, this.#pollIntervalMs);
     this.#pollTimers.set(runId, handle);
   }
@@ -397,7 +428,7 @@ export class M1ExecutionSupervisor {
       if (this.#closed) return;
       const handle = this.#scheduler.schedule(() => {
         this.#deadlineTimers.delete(runId);
-        void this.#cancelOrRetry(runId, reason);
+        this.#trackBackground(this.#cancelOrRetry(runId, reason));
       }, DEADLINE_CANCEL_RETRY_MS);
       this.#deadlineTimers.set(runId, handle);
     }
@@ -435,5 +466,13 @@ export class M1ExecutionSupervisor {
     } catch (error) {
       this.#onBackgroundError(error, runId);
     }
+  }
+
+  #trackBackground(operation: Promise<void>): void {
+    this.#background.add(operation);
+    void operation.then(
+      () => this.#background.delete(operation),
+      () => this.#background.delete(operation),
+    );
   }
 }

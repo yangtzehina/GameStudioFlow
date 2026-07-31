@@ -150,7 +150,7 @@ test("correlates out-of-order WS responses and uses PAT query auth", async () =>
   client.close();
 });
 
-test("launch, cancel, stop, and cumulative diff honor the audited wire contract", async () => {
+test("launch, cancel, stop, status, and cumulative diff honor the audited wire contract", async () => {
   const { client, socket } = makeSocketClient();
   const connecting = client.connect();
   socket.open();
@@ -225,9 +225,33 @@ test("launch, cancel, stop, and cumulative diff honor the audited wire contract"
   respond(socket, stopRequest, { success: true });
   assert.deepEqual(await stopPromise, { success: true });
 
+  const statusPromise = client.getTaskSessionStatus("task-1", "session-1");
+  await settleSends();
+  const statusRequest = sentFrame(socket, 3);
+  assert.equal(statusRequest.action, "task.session.status");
+  assert.deepEqual(statusRequest.payload, {
+    task_id: "task-1",
+    session_id: "session-1",
+  });
+  respond(socket, statusRequest, {
+    task_id: "task-1",
+    session_id: "session-1",
+    state: "CANCELLED",
+    is_agent_running: false,
+    updated_at: NOW,
+  });
+  assert.deepEqual(await statusPromise, {
+    taskId: "task-1",
+    sessionId: "session-1",
+    state: "CANCELLED",
+    normalizedState: "cancelled",
+    isAgentRunning: false,
+    updatedAt: NOW,
+  });
+
   const diffPromise = client.cumulativeDiff("session-1");
   await settleSends();
-  const diffRequest = sentFrame(socket, 3);
+  const diffRequest = sentFrame(socket, 4);
   assert.equal(diffRequest.action, "session.cumulative_diff");
   respond(socket, diffRequest, {
     cumulative_diff: {
@@ -269,6 +293,35 @@ test("launch, cancel, stop, and cumulative diff honor the audited wire contract"
       truncatedFilesCount: 4,
     },
   });
+
+  client.close();
+});
+
+test("task Session status rejects mismatched identifiers and malformed runtime state", async () => {
+  const { client, socket } = makeSocketClient();
+  const connecting = client.connect();
+  socket.open();
+  await connecting;
+
+  const mismatched = client.getTaskSessionStatus("task-1", "session-1");
+  await settleSends();
+  respond(socket, sentFrame(socket, 0), {
+    task_id: "task-1",
+    session_id: "session-other",
+    state: "CANCELLED",
+    is_agent_running: false,
+  });
+  await assert.rejects(mismatched, KandevProtocolError);
+
+  const malformed = client.getTaskSessionStatus("task-1", "session-1");
+  await settleSends();
+  respond(socket, sentFrame(socket, 1), {
+    task_id: "task-1",
+    session_id: "session-1",
+    state: "CANCELLED",
+    is_agent_running: "no",
+  });
+  await assert.rejects(malformed, KandevProtocolError);
 
   client.close();
 });

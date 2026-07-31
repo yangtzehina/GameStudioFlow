@@ -62,6 +62,22 @@ test("embeds the frozen identity and makes candidate-only completion explicit", 
   assert.equal(prompt, prompt.trim());
 });
 
+test("agent requests let Codex choose text response or repository work", () => {
+  const { context, run } = fixture();
+  const prompt = buildPinnedRunPrompt(
+    { ...run, taskKind: "agent_request" },
+    context,
+    "Which model are you using?",
+  );
+
+  assert.match(prompt, /Decide whether the request needs repository changes/);
+  assert.match(prompt, /answer directly and leave the worktree unchanged/);
+  assert.match(prompt, /Do not manufacture a file change/);
+  assert.match(prompt, /either a final text response or an immutable/);
+  assert.doesNotMatch(prompt, /creates only a candidate/);
+  assert.match(prompt, /Which model are you using\?/);
+});
+
 test("rejects context drift before an agent is launched", () => {
   const { context, run } = fixture();
   const drifted = {

@@ -1,0 +1,3918 @@
+{
+  "schema": "gamestudioflow/agent-runtime-benchmark@1",
+  "generatedAt": "2026-07-31T03:50:36.376Z",
+  "benchmarkContract": {
+    "classification": "scoped-harness-characterization",
+    "directCrossAdapterRankingValid": false,
+    "deterministic": true,
+    "modelQualityComparison": false,
+    "workloads": {
+      "text": {
+        "coldProcesses": 10,
+        "warmSessions": 30
+      },
+      "edit": {
+        "coldProcesses": 10,
+        "warmSessions": 30
+      },
+      "fault": {
+        "sessions": 5,
+        "coverage": "one deterministic provider/prompt-error scenario only"
+      }
+    },
+    "quantile": "nearest-rank",
+    "timing": "prepare/turn/stop/total are in-process lifecycle stages and exclude process/module/runtime construction; coldProcessWall is the fresh-process observation and intentionally includes harness plus adapter-specific fixture costs",
+    "coldProcessWall": "reported per cold launch as p50/p95 plus raw processWallMs; it is not directly comparable across adapters because their harness and fixture scopes differ",
+    "rss": "peak resident bytes sampled at harness phase/iteration boundaries; Kandev sums the Node ACP client and mock-agent child, while transient Git children and worker-thread counts are not separately captured",
+    "loc": "scope inventory only: non-blank production source lines; physicalLines and content digests are retained and test/spec files are excluded",
+    "quantileCaution": "nearest-rank p95 equals the maximum for n=10 cold and n=5 fault samples; this is exploratory evidence, not a capacity SLO",
+    "processCount": "long-lived OS processes in the measured harness: Local and Pi are one process (Local also uses a worker thread), Kandev is the Node ACP client plus mock-agent; transient Git children are excluded"
+  },
+  "environment": {
+    "node": "v24.15.0",
+    "platform": "darwin",
+    "architecture": "arm64",
+    "cpuModel": "Apple M4",
+    "logicalCpuCount": 10,
+    "totalMemoryBytes": 17179869184
+  },
+  "limitations": [
+    "All providers and workloads are deterministic fixtures; these results do not compare model quality, token throughput, or provider latency.",
+    "Kandev numbers cover only its pinned mock-agent ACP process/protocol/session loop. They exclude the Kandev backend, database, WebSocket control plane, executor, worktree lifecycle, and production sandbox.",
+    "Pi numbers cover Pi AI plus Agent Core with an in-process scripted stream. They exclude a real provider, coding-agent UI, OAuth, and sandbox integration.",
+    "Local numbers include contract validation, SQLite journal writes, worker-thread execution, authoritative reads, Git change reconciliation, and irreversible stop; repository fixture creation is excluded.",
+    "Stop is not semantically identical across adapters: Local performs an irreversible audited stop, Kandev performs ACP session/close, and Pi Agent Core has no post-turn close so its zero-duration stop is an explicit no-op.",
+    "The three timing scopes are intentionally different and must not be converted into speedup ratios or a winner ranking: Local is an audited runtime, Pi is an in-process core loop, and Kandev is only an ACP fixture loop.",
+    "RSS is boundary-sampled rather than continuously profiled. Kandev's two-process sum can double-count shared pages, and Local can miss transient Git child-process peaks.",
+    "Source LOC and artifact bytes are inventories of the named scopes, not equivalent product sizes. In particular, Local excludes the Workflow Bridge coordinator/CLI and Kandev excludes its backend/control plane.",
+    "The local workspace revision is dirty; source and artifact contentDigest fields identify the exact measured file sets, but reproduction still requires preserving this workspace snapshot."
+  ],
+  "adapters": {
+    "gamestudioflow-local-agent-runtime": {
+      "scope": "AuditedAgentRuntimePort plus deterministic local runtime",
+      "stopSemantics": "irreversible stop(force:true), worker termination, and authoritative final read",
+      "revision": "8966952b5f890d44fbc8ce390dae6501f11a8b72",
+      "dirty": true,
+      "source": {
+        "paths": [
+          "packages/agent-runtime/src",
+          "packages/local-agent-runtime/src"
+        ],
+        "files": 14,
+        "excludedTestFiles": 0,
+        "bytes": 166828,
+        "physicalLines": 5138,
+        "nonBlankLoc": 4839,
+        "contentDigest": "sha256:6970c9e110f16355f3dd79fbbfdbfc8d06264f44c509348aba9fe020ad6c82a0"
+      },
+      "artifact": {
+        "paths": [
+          "packages/agent-runtime/dist",
+          "packages/local-agent-runtime/dist"
+        ],
+        "files": 56,
+        "bytes": 326354,
+        "physicalLines": 0,
+        "nonBlankLoc": 0,
+        "contentDigest": "sha256:168ddb362c8fd4c89cb0280abbda54a5ff1ecb6710b162b82e0a484bbb264fd8"
+      }
+    },
+    "pi-agent-core": {
+      "scope": "Pi AI plus Agent Core deterministic provider/tool loop",
+      "stopSemantics": "no post-turn session close in Agent Core; recorded stop duration is an explicit no-op",
+      "revision": "c13ffe1877c3a47ce9f2fc98d9880447d64a0e87",
+      "dirty": false,
+      "source": {
+        "paths": [
+          "<PI_REPO>/packages/ai/src",
+          "<PI_REPO>/packages/agent/src"
+        ],
+        "files": 204,
+        "excludedTestFiles": 0,
+        "bytes": 1053291,
+        "physicalLines": 31355,
+        "nonBlankLoc": 28444,
+        "contentDigest": "sha256:681a9d95ff91593ae570e51b2a44770d2193eb292511b5b8dc841ee988683882"
+      },
+      "artifact": {
+        "paths": [
+          "<PI_REPO>/packages/ai/dist",
+          "<PI_REPO>/packages/agent/dist"
+        ],
+        "files": 850,
+        "bytes": 5016847,
+        "physicalLines": 0,
+        "nonBlankLoc": 0,
+        "contentDigest": "sha256:77eca010c5598b66621dc00f7cd00a7ccf500e5a1d64987fae1eb4a9fcf32350"
+      }
+    },
+    "kandev-acp-mock": {
+      "scope": "Kandev mock-agent ACP loop only",
+      "stopSemantics": "ACP session/close request-response round trip",
+      "revision": "5b2cd5954566fddf3ae1136f9a8ec2d12bc81324",
+      "dirty": false,
+      "source": {
+        "paths": [
+          "<KANDEV_REPO>/apps/backend/cmd/mock-agent"
+        ],
+        "files": 10,
+        "excludedTestFiles": 7,
+        "bytes": 133879,
+        "physicalLines": 3842,
+        "nonBlankLoc": 3401,
+        "contentDigest": "sha256:735381a16ff958ecbe9809f9b58d49c74eada35bce1edc82897fae0c8ec8aece"
+      },
+      "artifact": {
+        "paths": [
+          "<KANDEV_REPO>/apps/backend/bin/mock-agent"
+        ],
+        "files": 1,
+        "bytes": 7197138,
+        "physicalLines": 0,
+        "nonBlankLoc": 0,
+        "contentDigest": "sha256:87e47e18b5318cbb3d6323dbf107ec1303b0b6035817db76b060afa5af4106b2"
+      }
+    }
+  },
+  "runs": [
+    {
+      "adapter": "gamestudioflow-local-agent-runtime",
+      "scope": "AuditedAgentRuntimePort plus deterministic local runtime",
+      "stopSemantics": "irreversible stop(force:true), worker termination, and authoritative final read",
+      "workload": "text",
+      "mode": "cold",
+      "iterations": 10,
+      "processLaunches": 10,
+      "processCount": 1,
+      "peakRssBytes": 80248832,
+      "runtimeStateBytes": 40960,
+      "processWallMs": 3076.4494589999995,
+      "coldProcessWall": {
+        "p50Ms": 302.3854590000001,
+        "p95Ms": 354.93499999999995,
+        "minMs": 298.74749999999995,
+        "maxMs": 354.93499999999995,
+        "meanMs": 307.6449458999999,
+        "includes": "fresh Node process, module loading, adapter/runtime construction, harness setup, adapter-specific fixture provisioning, lifecycle, and teardown",
+        "directlyComparableAcrossAdapters": false
+      },
+      "stages": {
+        "prepare": {
+          "p50Ms": 39.944333,
+          "p95Ms": 43.74733400000002,
+          "minMs": 39.18941700000002,
+          "maxMs": 43.74733400000002,
+          "meanMs": 40.63904170000001
+        },
+        "turn": {
+          "p50Ms": 60.448042000000015,
+          "p95Ms": 62.589624999999984,
+          "minMs": 59.005750000000006,
+          "maxMs": 62.589624999999984,
+          "meanMs": 60.570520699999996
+        },
+        "stop": {
+          "p50Ms": 1.462083000000007,
+          "p95Ms": 1.5939169999999763,
+          "minMs": 1.3123339999999644,
+          "maxMs": 1.5939169999999763,
+          "meanMs": 1.4684374999999932
+        },
+        "total": {
+          "p50Ms": 101.89600000000002,
+          "p95Ms": 106.89416599999998,
+          "minMs": 100.47979200000003,
+          "maxMs": 106.89416599999998,
+          "meanMs": 102.74007080000001
+        }
+      },
+      "stderrLines": 0,
+      "samples": [
+        {
+          "prepareMs": 43.74733400000002,
+          "turnMs": 61.601999999999975,
+          "stopMs": 1.4881249999999682,
+          "closeMs": 1.4881249999999682,
+          "totalMs": 106.89416599999998,
+          "journalEvents": 8,
+          "changedFiles": 0,
+          "mutationCount": 0,
+          "failed": false,
+          "launch": 1,
+          "processWallMs": 354.93499999999995
+        },
+        {
+          "prepareMs": 40.357208000000014,
+          "turnMs": 60.932874999999996,
+          "stopMs": 1.4845000000000255,
+          "closeMs": 1.4845000000000255,
+          "totalMs": 102.83250000000004,
+          "journalEvents": 8,
+          "changedFiles": 0,
+          "mutationCount": 0,
+          "failed": false,
+          "launch": 2,
+          "processWallMs": 304.98637499999995
+        },
+        {
+          "prepareMs": 42.05570800000001,
+          "turnMs": 60.448042000000015,
+          "stopMs": 1.4460000000000264,
+          "closeMs": 1.4460000000000264,
+          "totalMs": 104.00774999999999,
+          "journalEvents": 8,
+          "changedFiles": 0,
+          "mutationCount": 0,
+          "failed": false,
+          "launch": 3,
+          "processWallMs": 304.3183339999998
+        },
+        {
+          "prepareMs": 41.306749999999994,
+          "turnMs": 62.589624999999984,
+          "stopMs": 1.462083000000007,
+          "closeMs": 1.462083000000007,
+          "totalMs": 105.42466699999997,
+          "journalEvents": 8,
+          "changedFiles": 0,
+          "mutationCount": 0,
+          "failed": false,
+          "launch": 4,
+          "processWallMs": 303.68070799999987
+        },
+        {
+          "prepareMs": 39.507375000000025,
+          "turnMs": 61.47479100000001,
+          "stopMs": 1.5083329999999933,
+          "closeMs": 1.5083329999999933,
+          "totalMs": 102.55254099999996,
+          "journalEvents": 8,
+          "changedFiles": 0,
+          "mutationCount": 0,
+          "failed": false,
+          "launch": 5,
+          "processWallMs": 303.37583399999994
+        },
+        {
+          "prepareMs": 39.64374999999998,
+          "turnMs": 59.63891699999999,
+          "stopMs": 1.4996249999999804,
+          "closeMs": 1.4996249999999804,
+          "totalMs": 100.84075000000001,
+          "journalEvents": 8,
+          "changedFiles": 0,
+          "mutationCount": 0,
+          "failed": false,
+          "launch": 6,
+          "processWallMs": 302.06741699999975
+        },
+        {
+          "prepareMs": 39.18941700000002,
+          "turnMs": 59.637332999999984,
+          "stopMs": 1.5939169999999763,
+          "closeMs": 1.5939169999999763,
+          "totalMs": 100.47979200000003,
+          "journalEvents": 8,
+          "changedFiles": 0,
+          "mutationCount": 0,
+          "failed": false,
+          "launch": 7,
+          "processWallMs": 298.74749999999995
+        },
+        {
+          "prepareMs": 39.944333,
+          "turnMs": 59.91508299999998,
+          "stopMs": 1.4532500000000255,
+          "closeMs": 1.4532500000000255,
+          "totalMs": 101.374334,
+          "journalEvents": 8,
+          "changedFiles": 0,
+          "mutationCount": 0,
+          "failed": false,
+          "launch": 8,
+          "processWallMs": 301.0865410000001
+        },
+        {
+          "prepareMs": 40.699625000000026,
+          "turnMs": 59.005750000000006,
+          "stopMs": 1.3123339999999644,
+          "closeMs": 1.3123339999999644,
+          "totalMs": 101.098208,
+          "journalEvents": 8,
+          "changedFiles": 0,
+          "mutationCount": 0,
+          "failed": false,
+          "launch": 9,
+          "processWallMs": 302.3854590000001
+        },
+        {
+          "prepareMs": 39.938917000000004,
+          "turnMs": 60.46079099999997,
+          "stopMs": 1.436207999999965,
+          "closeMs": 1.436207999999965,
+          "totalMs": 101.89600000000002,
+          "journalEvents": 8,
+          "changedFiles": 0,
+          "mutationCount": 0,
+          "failed": false,
+          "launch": 10,
+          "processWallMs": 300.8662909999998
+        }
+      ]
+    },
+    {
+      "adapter": "gamestudioflow-local-agent-runtime",
+      "scope": "AuditedAgentRuntimePort plus deterministic local runtime",
+      "stopSemantics": "irreversible stop(force:true), worker termination, and authoritative final read",
+      "workload": "text",
+      "mode": "warm",
+      "iterations": 30,
+      "processLaunches": 1,
+      "processCount": 1,
+      "peakRssBytes": 88801280,
+      "runtimeStateBytes": 311296,
+      "processWallMs": 5823.526709,
+      "stages": {
+        "prepare": {
+          "p50Ms": 39.69970899999953,
+          "p95Ms": 44.86566700000003,
+          "minMs": 37.26479199999994,
+          "maxMs": 49.116291000000274,
+          "meanMs": 39.94322776666664
+        },
+        "turn": {
+          "p50Ms": 55.69591700000001,
+          "p95Ms": 83.64566700000023,
+          "minMs": 53.84133299999985,
+          "maxMs": 96.14179100000001,
+          "meanMs": 58.38711946666663
+        },
+        "stop": {
+          "p50Ms": 0.9782909999994445,
+          "p95Ms": 1.6152910000000702,
+          "minMs": 0.8580000000001746,
+          "maxMs": 2.0514579999999114,
+          "meanMs": 1.0634387999999793
+        },
+        "total": {
+          "p50Ms": 96.89195900000004,
+          "p95Ms": 124.43954200000007,
+          "minMs": 93.25362500000028,
+          "maxMs": 135.74141699999996,
+          "meanMs": 99.42202906666665
+        }
+      },
+      "stderrLines": 0,
+      "samples": [
+        {
+          "prepareMs": 40.77145899999999,
+          "turnMs": 58.71283300000002,
+          "stopMs": 1.4995409999999652,
+          "closeMs": 1.4995409999999652,
+          "totalMs": 101.05170800000002,
+          "journalEvents": 8,
+          "changedFiles": 0,
+          "mutationCount": 0,
+          "failed": false,
+          "session": 1
+        },
+        {
+          "prepareMs": 37.87229199999996,
+          "turnMs": 55.61683300000004,
+          "stopMs": 1.2018750000000296,
+          "closeMs": 1.2018750000000296,
+          "totalMs": 94.72145799999998,
+          "journalEvents": 8,
+          "changedFiles": 0,
+          "mutationCount": 0,
+          "failed": false,
+          "session": 2
+        },
+        {
+          "prepareMs": 39.2683330000001,
+          "turnMs": 55.585207999999966,
+          "stopMs": 1.1323750000000246,
+          "closeMs": 1.1323750000000246,
+          "totalMs": 96.01516600000002,
+          "journalEvents": 8,
+          "changedFiles": 0,
+          "mutationCount": 0,
+          "failed": false,
+          "session": 3
+        },
+        {
+          "prepareMs": 40.27545800000007,
+          "turnMs": 55.51191599999993,
+          "stopMs": 1.0925409999999829,
+          "closeMs": 1.0925409999999829,
+          "totalMs": 96.91050000000007,
+          "journalEvents": 8,
+          "changedFiles": 0,
+          "mutationCount": 0,
+          "failed": false,
+          "session": 4
+        },
+        {
+          "prepareMs": 39.65804200000002,
+          "turnMs": 55.06987499999991,
+          "stopMs": 1.0624589999999898,
+          "closeMs": 1.0624589999999898,
+          "totalMs": 95.82454099999995,
+          "journalEvents": 8,
+          "changedFiles": 0,
+          "mutationCount": 0,
+          "failed": false,
+          "session": 5
+        },
+        {
+          "prepareMs": 40.92512499999998,
+          "turnMs": 55.69591700000001,
+          "stopMs": 0.946999999999889,
+          "closeMs": 0.946999999999889,
+          "totalMs": 97.59666700000002,
+          "journalEvents": 8,
+          "changedFiles": 0,
+          "mutationCount": 0,
+          "failed": false,
+          "session": 6
+        },
+        {
+          "prepareMs": 38.50524999999993,
+          "turnMs": 96.14179100000001,
+          "stopMs": 1.0687089999998989,
+          "closeMs": 1.0687089999998989,
+          "totalMs": 135.74141699999996,
+          "journalEvents": 8,
+          "changedFiles": 0,
+          "mutationCount": 0,
+          "failed": false,
+          "session": 7
+        },
+        {
+          "prepareMs": 38.460000000000036,
+          "turnMs": 54.53662499999996,
+          "stopMs": 1.0105000000000928,
+          "closeMs": 1.0105000000000928,
+          "totalMs": 94.0330419999998,
+          "journalEvents": 8,
+          "changedFiles": 0,
+          "mutationCount": 0,
+          "failed": false,
+          "session": 8
+        },
+        {
+          "prepareMs": 38.6557499999999,
+          "turnMs": 56.13829099999998,
+          "stopMs": 0.9450000000001637,
+          "closeMs": 0.9450000000001637,
+          "totalMs": 95.7645829999999,
+          "journalEvents": 8,
+          "changedFiles": 0,
+          "mutationCount": 0,
+          "failed": false,
+          "session": 9
+        },
+        {
+          "prepareMs": 37.793042000000014,
+          "turnMs": 54.7807499999999,
+          "stopMs": 0.9492079999999987,
+          "closeMs": 0.9492079999999987,
+          "totalMs": 93.55720799999995,
+          "journalEvents": 8,
+          "changedFiles": 0,
+          "mutationCount": 0,
+          "failed": false,
+          "session": 10
+        },
+        {
+          "prepareMs": 39.32620799999995,
+          "turnMs": 55.82633399999986,
+          "stopMs": 0.9199579999999514,
+          "closeMs": 0.9199579999999514,
+          "totalMs": 96.09924999999976,
+          "journalEvents": 8,
+          "changedFiles": 0,
+          "mutationCount": 0,
+          "failed": false,
+          "session": 11
+        },
+        {
+          "prepareMs": 44.86566700000003,
+          "turnMs": 54.133208000000195,
+          "stopMs": 0.9295000000001892,
+          "closeMs": 0.9295000000001892,
+          "totalMs": 99.9519580000001,
+          "journalEvents": 8,
+          "changedFiles": 0,
+          "mutationCount": 0,
+          "failed": false,
+          "session": 12
+        },
+        {
+          "prepareMs": 39.71829099999968,
+          "turnMs": 53.84133299999985,
+          "stopMs": 1.040625000000091,
+          "closeMs": 1.040625000000091,
+          "totalMs": 94.62329099999988,
+          "journalEvents": 8,
+          "changedFiles": 0,
+          "mutationCount": 0,
+          "failed": false,
+          "session": 13
+        },
+        {
+          "prepareMs": 40.48025000000007,
+          "turnMs": 55.46962500000018,
+          "stopMs": 0.9135830000000169,
+          "closeMs": 0.9135830000000169,
+          "totalMs": 96.89195900000004,
+          "journalEvents": 8,
+          "changedFiles": 0,
+          "mutationCount": 0,
+          "failed": false,
+          "session": 14
+        },
+        {
+          "prepareMs": 39.78470900000002,
+          "turnMs": 83.64566700000023,
+          "stopMs": 0.9862499999999272,
+          "closeMs": 0.9862499999999272,
+          "totalMs": 124.43954200000007,
+          "journalEvents": 8,
+          "changedFiles": 0,
+          "mutationCount": 0,
+          "failed": false,
+          "session": 15
+        },
+        {
+          "prepareMs": 37.26479199999994,
+          "turnMs": 55.05462499999976,
+          "stopMs": 0.9153329999999187,
+          "closeMs": 0.9153329999999187,
+          "totalMs": 93.25362500000028,
+          "journalEvents": 8,
+          "changedFiles": 0,
+          "mutationCount": 0,
+          "failed": false,
+          "session": 16
+        },
+        {
+          "prepareMs": 38.1081250000002,
+          "turnMs": 55.986417000000074,
+          "stopMs": 0.9522910000000593,
+          "closeMs": 0.9522910000000593,
+          "totalMs": 95.06629199999998,
+          "journalEvents": 8,
+          "changedFiles": 0,
+          "mutationCount": 0,
+          "failed": false,
+          "session": 17
+        },
+        {
+          "prepareMs": 37.98550000000023,
+          "turnMs": 55.44987499999979,
+          "stopMs": 1.0244590000002063,
+          "closeMs": 1.0244590000002063,
+          "totalMs": 94.48341600000003,
+          "journalEvents": 8,
+          "changedFiles": 0,
+          "mutationCount": 0,
+          "failed": false,
+          "session": 18
+        },
+        {
+          "prepareMs": 38.8957089999999,
+          "turnMs": 55.153249999999844,
+          "stopMs": 0.9614590000001044,
+          "closeMs": 0.9614590000001044,
+          "totalMs": 95.07154100000025,
+          "journalEvents": 8,
+          "changedFiles": 0,
+          "mutationCount": 0,
+          "failed": false,
+          "session": 19
+        },
+        {
+          "prepareMs": 38.68466600000011,
+          "turnMs": 54.17900000000009,
+          "stopMs": 0.9132499999996071,
+          "closeMs": 0.9132499999996071,
+          "totalMs": 93.80054199999995,
+          "journalEvents": 8,
+          "changedFiles": 0,
+          "mutationCount": 0,
+          "failed": false,
+          "session": 20
+        },
+        {
+          "prepareMs": 37.532916000000114,
+          "turnMs": 57.414999999999964,
+          "stopMs": 0.9146670000000086,
+          "closeMs": 0.9146670000000086,
+          "totalMs": 95.8857079999998,
+          "journalEvents": 8,
+          "changedFiles": 0,
+          "mutationCount": 0,
+          "failed": false,
+          "session": 21
+        },
+        {
+          "prepareMs": 40.311499999999796,
+          "turnMs": 56.34266699999989,
+          "stopMs": 0.8839170000001104,
+          "closeMs": 0.8839170000001104,
+          "totalMs": 97.55933300000015,
+          "journalEvents": 8,
+          "changedFiles": 0,
+          "mutationCount": 0,
+          "failed": false,
+          "session": 22
+        },
+        {
+          "prepareMs": 39.98804099999961,
+          "turnMs": 57.867959000000155,
+          "stopMs": 1.3088749999997162,
+          "closeMs": 1.3088749999997162,
+          "totalMs": 99.19174999999996,
+          "journalEvents": 8,
+          "changedFiles": 0,
+          "mutationCount": 0,
+          "failed": false,
+          "session": 23
+        },
+        {
+          "prepareMs": 39.80729100000008,
+          "turnMs": 56.593832999999904,
+          "stopMs": 0.9847909999998592,
+          "closeMs": 0.9847909999998592,
+          "totalMs": 97.40983400000005,
+          "journalEvents": 8,
+          "changedFiles": 0,
+          "mutationCount": 0,
+          "failed": false,
+          "session": 24
+        },
+        {
+          "prepareMs": 42.50066599999991,
+          "turnMs": 57.90320900000006,
+          "stopMs": 0.8580000000001746,
+          "closeMs": 0.8580000000001746,
+          "totalMs": 101.28220799999963,
+          "journalEvents": 8,
+          "changedFiles": 0,
+          "mutationCount": 0,
+          "failed": false,
+          "session": 25
+        },
+        {
+          "prepareMs": 40.1137090000002,
+          "turnMs": 62.94629199999963,
+          "stopMs": 0.8625419999998485,
+          "closeMs": 0.8625419999998485,
+          "totalMs": 103.94112500000028,
+          "journalEvents": 8,
+          "changedFiles": 0,
+          "mutationCount": 0,
+          "failed": false,
+          "session": 26
+        },
+        {
+          "prepareMs": 40.77879200000007,
+          "turnMs": 56.61170799999945,
+          "stopMs": 2.0514579999999114,
+          "closeMs": 2.0514579999999114,
+          "totalMs": 99.48354200000085,
+          "journalEvents": 8,
+          "changedFiles": 0,
+          "mutationCount": 0,
+          "failed": false,
+          "session": 27
+        },
+        {
+          "prepareMs": 41.14924999999948,
+          "turnMs": 55.39891700000044,
+          "stopMs": 0.9782909999994445,
+          "closeMs": 0.9782909999994445,
+          "totalMs": 97.54799999999977,
+          "journalEvents": 8,
+          "changedFiles": 0,
+          "mutationCount": 0,
+          "failed": false,
+          "session": 28
+        },
+        {
+          "prepareMs": 39.69970899999953,
+          "turnMs": 56.423917000000074,
+          "stopMs": 0.9794160000001284,
+          "closeMs": 0.9794160000001284,
+          "totalMs": 97.12616600000001,
+          "journalEvents": 8,
+          "changedFiles": 0,
+          "mutationCount": 0,
+          "failed": false,
+          "session": 29
+        },
+        {
+          "prepareMs": 49.116291000000274,
+          "turnMs": 57.58070899999984,
+          "stopMs": 1.6152910000000702,
+          "closeMs": 1.6152910000000702,
+          "totalMs": 108.33549999999923,
+          "journalEvents": 8,
+          "changedFiles": 0,
+          "mutationCount": 0,
+          "failed": false,
+          "session": 30
+        }
+      ]
+    },
+    {
+      "adapter": "gamestudioflow-local-agent-runtime",
+      "scope": "AuditedAgentRuntimePort plus deterministic local runtime",
+      "stopSemantics": "irreversible stop(force:true), worker termination, and authoritative final read",
+      "workload": "edit",
+      "mode": "cold",
+      "iterations": 10,
+      "processLaunches": 10,
+      "processCount": 1,
+      "peakRssBytes": 80691200,
+      "runtimeStateBytes": 49152,
+      "processWallMs": 3841.4069130000044,
+      "coldProcessWall": {
+        "p50Ms": 374.12645800000064,
+        "p95Ms": 427.91079100000024,
+        "minMs": 365.57916600000135,
+        "maxMs": 427.91079100000024,
+        "meanMs": 384.1406913000004,
+        "includes": "fresh Node process, module loading, adapter/runtime construction, harness setup, adapter-specific fixture provisioning, lifecycle, and teardown",
+        "directlyComparableAcrossAdapters": false
+      },
+      "stages": {
+        "prepare": {
+          "p50Ms": 42.94229200000001,
+          "p95Ms": 44.38958299999999,
+          "minMs": 40.850708999999995,
+          "maxMs": 44.38958299999999,
+          "meanMs": 42.7974875
+        },
+        "turn": {
+          "p50Ms": 119.78429200000002,
+          "p95Ms": 128.646792,
+          "minMs": 117.95399999999998,
+          "maxMs": 128.646792,
+          "meanMs": 120.8002749
+        },
+        "stop": {
+          "p50Ms": 1.5314170000000331,
+          "p95Ms": 1.9832920000000058,
+          "minMs": 1.3276670000000195,
+          "maxMs": 1.9832920000000058,
+          "meanMs": 1.5707709000000023
+        },
+        "total": {
+          "p50Ms": 164.77595900000003,
+          "p95Ms": 173.306959,
+          "minMs": 160.885666,
+          "maxMs": 173.306959,
+          "meanMs": 165.27069600000002
+        }
+      },
+      "stderrLines": 0,
+      "samples": [
+        {
+          "prepareMs": 42.31050000000002,
+          "turnMs": 120.86333299999998,
+          "stopMs": 1.4970839999999725,
+          "closeMs": 1.4970839999999725,
+          "totalMs": 164.77595900000003,
+          "journalEvents": 13,
+          "changedFiles": 1,
+          "mutationCount": 1,
+          "failed": false,
+          "launch": 1,
+          "processWallMs": 375.8387910000001
+        },
+        {
+          "prepareMs": 42.66108300000002,
+          "turnMs": 121.203417,
+          "stopMs": 1.50408299999998,
+          "closeMs": 1.50408299999998,
+          "totalMs": 165.48700000000002,
+          "journalEvents": 13,
+          "changedFiles": 1,
+          "mutationCount": 1,
+          "failed": false,
+          "launch": 2,
+          "processWallMs": 370.2330409999995
+        },
+        {
+          "prepareMs": 40.850708999999995,
+          "turnMs": 117.95399999999998,
+          "stopMs": 1.9832920000000058,
+          "closeMs": 1.9832920000000058,
+          "totalMs": 160.885666,
+          "journalEvents": 13,
+          "changedFiles": 1,
+          "mutationCount": 1,
+          "failed": false,
+          "launch": 3,
+          "processWallMs": 368.2187920000015
+        },
+        {
+          "prepareMs": 43.13749999999999,
+          "turnMs": 119.78429200000002,
+          "stopMs": 1.5384579999999914,
+          "closeMs": 1.5384579999999914,
+          "totalMs": 164.55625,
+          "journalEvents": 13,
+          "changedFiles": 1,
+          "mutationCount": 1,
+          "failed": false,
+          "launch": 4,
+          "processWallMs": 382.36191599999984
+        },
+        {
+          "prepareMs": 43.80275,
+          "turnMs": 119.30283300000002,
+          "stopMs": 1.7237080000000446,
+          "closeMs": 1.7237080000000446,
+          "totalMs": 164.92379200000002,
+          "journalEvents": 13,
+          "changedFiles": 1,
+          "mutationCount": 1,
+          "failed": false,
+          "launch": 5,
+          "processWallMs": 426.58479100000113
+        },
+        {
+          "prepareMs": 41.63849999999999,
+          "turnMs": 118.28312500000001,
+          "stopMs": 1.5314170000000331,
+          "closeMs": 1.5314170000000331,
+          "totalMs": 161.54937500000003,
+          "journalEvents": 13,
+          "changedFiles": 1,
+          "mutationCount": 1,
+          "failed": false,
+          "launch": 6,
+          "processWallMs": 365.57916600000135
+        },
+        {
+          "prepareMs": 42.993832999999995,
+          "turnMs": 122.213458,
+          "stopMs": 1.531458999999984,
+          "closeMs": 1.531458999999984,
+          "totalMs": 166.834167,
+          "journalEvents": 13,
+          "changedFiles": 1,
+          "mutationCount": 1,
+          "failed": false,
+          "launch": 7,
+          "processWallMs": 374.12645800000064
+        },
+        {
+          "prepareMs": 42.94229200000001,
+          "turnMs": 128.646792,
+          "stopMs": 1.5863749999999754,
+          "closeMs": 1.5863749999999754,
+          "totalMs": 173.306959,
+          "journalEvents": 13,
+          "changedFiles": 1,
+          "mutationCount": 1,
+          "failed": false,
+          "launch": 8,
+          "processWallMs": 427.91079100000024
+        },
+        {
+          "prepareMs": 44.38958299999999,
+          "turnMs": 120.41916600000002,
+          "stopMs": 1.3276670000000195,
+          "closeMs": 1.3276670000000195,
+          "totalMs": 166.22224999999997,
+          "journalEvents": 13,
+          "changedFiles": 1,
+          "mutationCount": 1,
+          "failed": false,
+          "launch": 9,
+          "processWallMs": 372.5236249999998
+        },
+        {
+          "prepareMs": 43.248125000000016,
+          "turnMs": 119.33233299999998,
+          "stopMs": 1.484166000000016,
+          "closeMs": 1.484166000000016,
+          "totalMs": 164.16554200000002,
+          "journalEvents": 13,
+          "changedFiles": 1,
+          "mutationCount": 1,
+          "failed": false,
+          "launch": 10,
+          "processWallMs": 378.0295420000002
+        }
+      ]
+    },
+    {
+      "adapter": "gamestudioflow-local-agent-runtime",
+      "scope": "AuditedAgentRuntimePort plus deterministic local runtime",
+      "stopSemantics": "irreversible stop(force:true), worker termination, and authoritative final read",
+      "workload": "edit",
+      "mode": "warm",
+      "iterations": 30,
+      "processLaunches": 1,
+      "processCount": 1,
+      "peakRssBytes": 89309184,
+      "runtimeStateBytes": 409600,
+      "processWallMs": 7826.861000000001,
+      "stages": {
+        "prepare": {
+          "p50Ms": 40.64079099999981,
+          "p95Ms": 47.96891700000015,
+          "minMs": 38.46112499999981,
+          "maxMs": 57.05554099999972,
+          "meanMs": 41.33787069999998
+        },
+        "turn": {
+          "p50Ms": 113.13937499999997,
+          "p95Ms": 128.1996250000002,
+          "minMs": 108.77083399999992,
+          "maxMs": 141.23374999999987,
+          "meanMs": 115.18833469999997
+        },
+        "stop": {
+          "p50Ms": 1.0734999999999673,
+          "p95Ms": 1.8810419999999795,
+          "minMs": 0.810207999999875,
+          "maxMs": 2.023290999999972,
+          "meanMs": 1.1680595999998502
+        },
+        "total": {
+          "p50Ms": 155.74683399999958,
+          "p95Ms": 177.17087500000025,
+          "minMs": 150.2782500000003,
+          "maxMs": 199.57058400000005,
+          "meanMs": 157.7714945
+        }
+      },
+      "stderrLines": 0,
+      "samples": [
+        {
+          "prepareMs": 42.026542000000006,
+          "turnMs": 119.41166699999997,
+          "stopMs": 1.495458000000042,
+          "closeMs": 1.495458000000042,
+          "totalMs": 163.06658299999998,
+          "journalEvents": 13,
+          "changedFiles": 1,
+          "mutationCount": 1,
+          "failed": false,
+          "session": 1
+        },
+        {
+          "prepareMs": 40.29279199999996,
+          "turnMs": 113.13937499999997,
+          "stopMs": 1.2813340000000153,
+          "closeMs": 1.2813340000000153,
+          "totalMs": 154.78583400000002,
+          "journalEvents": 13,
+          "changedFiles": 1,
+          "mutationCount": 1,
+          "failed": false,
+          "session": 2
+        },
+        {
+          "prepareMs": 39.596542,
+          "turnMs": 115.36583300000007,
+          "stopMs": 1.2143330000000105,
+          "closeMs": 1.2143330000000105,
+          "totalMs": 156.24075000000005,
+          "journalEvents": 13,
+          "changedFiles": 1,
+          "mutationCount": 1,
+          "failed": false,
+          "session": 3
+        },
+        {
+          "prepareMs": 39.31629099999998,
+          "turnMs": 112.27645799999993,
+          "stopMs": 1.27475000000004,
+          "closeMs": 1.27475000000004,
+          "totalMs": 152.93162500000005,
+          "journalEvents": 13,
+          "changedFiles": 1,
+          "mutationCount": 1,
+          "failed": false,
+          "session": 4
+        },
+        {
+          "prepareMs": 40.04670800000008,
+          "turnMs": 112.68070799999987,
+          "stopMs": 1.12887499999988,
+          "closeMs": 1.12887499999988,
+          "totalMs": 153.93041599999992,
+          "journalEvents": 13,
+          "changedFiles": 1,
+          "mutationCount": 1,
+          "failed": false,
+          "session": 5
+        },
+        {
+          "prepareMs": 45.82112499999994,
+          "turnMs": 111.25991699999986,
+          "stopMs": 0.9510420000001432,
+          "closeMs": 0.9510420000001432,
+          "totalMs": 158.09191699999997,
+          "journalEvents": 13,
+          "changedFiles": 1,
+          "mutationCount": 1,
+          "failed": false,
+          "session": 6
+        },
+        {
+          "prepareMs": 40.78670899999997,
+          "turnMs": 110.73970800000006,
+          "stopMs": 2.023290999999972,
+          "closeMs": 2.023290999999972,
+          "totalMs": 153.6284579999999,
+          "journalEvents": 13,
+          "changedFiles": 1,
+          "mutationCount": 1,
+          "failed": false,
+          "session": 7
+        },
+        {
+          "prepareMs": 40.65454099999988,
+          "turnMs": 110.76041600000008,
+          "stopMs": 1.1411250000001019,
+          "closeMs": 1.1411250000001019,
+          "totalMs": 152.6217499999998,
+          "journalEvents": 13,
+          "changedFiles": 1,
+          "mutationCount": 1,
+          "failed": false,
+          "session": 8
+        },
+        {
+          "prepareMs": 38.7430830000003,
+          "turnMs": 120.55579200000011,
+          "stopMs": 1.8810419999999795,
+          "closeMs": 1.8810419999999795,
+          "totalMs": 161.2690419999999,
+          "journalEvents": 13,
+          "changedFiles": 1,
+          "mutationCount": 1,
+          "failed": false,
+          "session": 9
+        },
+        {
+          "prepareMs": 39.3251250000003,
+          "turnMs": 112.35016599999972,
+          "stopMs": 1.0779159999997319,
+          "closeMs": 1.0779159999997319,
+          "totalMs": 152.84129200000007,
+          "journalEvents": 13,
+          "changedFiles": 1,
+          "mutationCount": 1,
+          "failed": false,
+          "session": 10
+        },
+        {
+          "prepareMs": 39.07758299999978,
+          "turnMs": 112.91808299999957,
+          "stopMs": 1.0734999999999673,
+          "closeMs": 1.0734999999999673,
+          "totalMs": 153.13183299999992,
+          "journalEvents": 13,
+          "changedFiles": 1,
+          "mutationCount": 1,
+          "failed": false,
+          "session": 11
+        },
+        {
+          "prepareMs": 40.03704099999959,
+          "turnMs": 120.700875,
+          "stopMs": 1.056833000000097,
+          "closeMs": 1.056833000000097,
+          "totalMs": 161.84974999999986,
+          "journalEvents": 13,
+          "changedFiles": 1,
+          "mutationCount": 1,
+          "failed": false,
+          "session": 12
+        },
+        {
+          "prepareMs": 57.05554099999972,
+          "turnMs": 141.23374999999987,
+          "stopMs": 1.2168329999999514,
+          "closeMs": 1.2168329999999514,
+          "totalMs": 199.57058400000005,
+          "journalEvents": 13,
+          "changedFiles": 1,
+          "mutationCount": 1,
+          "failed": false,
+          "session": 13
+        },
+        {
+          "prepareMs": 47.96891700000015,
+          "turnMs": 128.1996250000002,
+          "stopMs": 0.9337499999996908,
+          "closeMs": 0.9337499999996908,
+          "totalMs": 177.17087500000025,
+          "journalEvents": 13,
+          "changedFiles": 1,
+          "mutationCount": 1,
+          "failed": false,
+          "session": 14
+        },
+        {
+          "prepareMs": 41.057832999999846,
+          "turnMs": 118.26924999999983,
+          "stopMs": 1.1999579999996968,
+          "closeMs": 1.1999579999996968,
+          "totalMs": 160.59683399999994,
+          "journalEvents": 13,
+          "changedFiles": 1,
+          "mutationCount": 1,
+          "failed": false,
+          "session": 15
+        },
+        {
+          "prepareMs": 40.737959000000046,
+          "turnMs": 113.04125000000022,
+          "stopMs": 1.7067080000006172,
+          "closeMs": 1.7067080000006172,
+          "totalMs": 155.74683399999958,
+          "journalEvents": 13,
+          "changedFiles": 1,
+          "mutationCount": 1,
+          "failed": false,
+          "session": 16
+        },
+        {
+          "prepareMs": 41.17858400000023,
+          "turnMs": 113.7998749999997,
+          "stopMs": 1.049207999999453,
+          "closeMs": 1.049207999999453,
+          "totalMs": 156.09483399999954,
+          "journalEvents": 13,
+          "changedFiles": 1,
+          "mutationCount": 1,
+          "failed": false,
+          "session": 17
+        },
+        {
+          "prepareMs": 41.11583400000018,
+          "turnMs": 111.30337500000041,
+          "stopMs": 0.9546669999999722,
+          "closeMs": 0.9546669999999722,
+          "totalMs": 153.4321660000005,
+          "journalEvents": 13,
+          "changedFiles": 1,
+          "mutationCount": 1,
+          "failed": false,
+          "session": 18
+        },
+        {
+          "prepareMs": 41.66658300000017,
+          "turnMs": 113.49241699999948,
+          "stopMs": 1.0898749999996653,
+          "closeMs": 1.0898749999996653,
+          "totalMs": 156.36170799999945,
+          "journalEvents": 13,
+          "changedFiles": 1,
+          "mutationCount": 1,
+          "failed": false,
+          "session": 19
+        },
+        {
+          "prepareMs": 38.73895799999991,
+          "turnMs": 110.84241699999984,
+          "stopMs": 1.1183750000000146,
+          "closeMs": 1.1183750000000146,
+          "totalMs": 150.75908299999992,
+          "journalEvents": 13,
+          "changedFiles": 1,
+          "mutationCount": 1,
+          "failed": false,
+          "session": 20
+        },
+        {
+          "prepareMs": 42.05241600000045,
+          "turnMs": 115.33295799999996,
+          "stopMs": 0.9412079999992784,
+          "closeMs": 0.9412079999992784,
+          "totalMs": 158.38787500000035,
+          "journalEvents": 13,
+          "changedFiles": 1,
+          "mutationCount": 1,
+          "failed": false,
+          "session": 21
+        },
+        {
+          "prepareMs": 38.46112499999981,
+          "turnMs": 112.32358299999942,
+          "stopMs": 0.9713330000004134,
+          "closeMs": 0.9713330000004134,
+          "totalMs": 151.8193339999998,
+          "journalEvents": 13,
+          "changedFiles": 1,
+          "mutationCount": 1,
+          "failed": false,
+          "session": 22
+        },
+        {
+          "prepareMs": 41.14312500000051,
+          "turnMs": 109.06679200000053,
+          "stopMs": 1.7460000000000946,
+          "closeMs": 1.7460000000000946,
+          "totalMs": 152.03904200000034,
+          "journalEvents": 13,
+          "changedFiles": 1,
+          "mutationCount": 1,
+          "failed": false,
+          "session": 23
+        },
+        {
+          "prepareMs": 40.39695799999936,
+          "turnMs": 114.91920800000025,
+          "stopMs": 0.9308329999994385,
+          "closeMs": 0.9308329999994385,
+          "totalMs": 156.30370800000037,
+          "journalEvents": 13,
+          "changedFiles": 1,
+          "mutationCount": 1,
+          "failed": false,
+          "session": 24
+        },
+        {
+          "prepareMs": 39.00654099999974,
+          "turnMs": 119.06270799999947,
+          "stopMs": 0.8418749999991633,
+          "closeMs": 0.8418749999991633,
+          "totalMs": 158.97166600000037,
+          "journalEvents": 13,
+          "changedFiles": 1,
+          "mutationCount": 1,
+          "failed": false,
+          "session": 25
+        },
+        {
+          "prepareMs": 40.64079099999981,
+          "turnMs": 108.77083399999992,
+          "stopMs": 0.810207999999875,
+          "closeMs": 0.810207999999875,
+          "totalMs": 150.2782500000003,
+          "journalEvents": 13,
+          "changedFiles": 1,
+          "mutationCount": 1,
+          "failed": false,
+          "session": 26
+        },
+        {
+          "prepareMs": 39.26954099999966,
+          "turnMs": 112.19333300000017,
+          "stopMs": 0.9486669999996593,
+          "closeMs": 0.9486669999996593,
+          "totalMs": 152.47387499999968,
+          "journalEvents": 13,
+          "changedFiles": 1,
+          "mutationCount": 1,
+          "failed": false,
+          "session": 27
+        },
+        {
+          "prepareMs": 40.19908300000043,
+          "turnMs": 113.21212500000001,
+          "stopMs": 1.0179169999992155,
+          "closeMs": 1.0179169999992155,
+          "totalMs": 154.50287500000013,
+          "journalEvents": 13,
+          "changedFiles": 1,
+          "mutationCount": 1,
+          "failed": false,
+          "session": 28
+        },
+        {
+          "prepareMs": 40.718041999999514,
+          "turnMs": 114.47283400000015,
+          "stopMs": 0.992207999999664,
+          "closeMs": 0.992207999999664,
+          "totalMs": 156.2443749999993,
+          "journalEvents": 13,
+          "changedFiles": 1,
+          "mutationCount": 1,
+          "failed": false,
+          "session": 29
+        },
+        {
+          "prepareMs": 43.00420800000029,
+          "turnMs": 113.95470900000055,
+          "stopMs": 0.9726659999996627,
+          "closeMs": 0.9726659999996627,
+          "totalMs": 158.00166700000045,
+          "journalEvents": 13,
+          "changedFiles": 1,
+          "mutationCount": 1,
+          "failed": false,
+          "session": 30
+        }
+      ]
+    },
+    {
+      "adapter": "gamestudioflow-local-agent-runtime",
+      "scope": "AuditedAgentRuntimePort plus deterministic local runtime",
+      "stopSemantics": "irreversible stop(force:true), worker termination, and authoritative final read",
+      "workload": "fault",
+      "mode": "fault-injection",
+      "iterations": 5,
+      "processLaunches": 1,
+      "processCount": 1,
+      "peakRssBytes": 83984384,
+      "runtimeStateBytes": 73728,
+      "processWallMs": 1133.8630840000005,
+      "stages": {
+        "prepare": {
+          "p50Ms": 40.98033399999997,
+          "p95Ms": 42.63620800000001,
+          "minMs": 39.17775,
+          "maxMs": 42.63620800000001,
+          "meanMs": 41.10047520000001
+        },
+        "turn": {
+          "p50Ms": 56.66716699999995,
+          "p95Ms": 63.38708299999999,
+          "minMs": 56.25637499999999,
+          "maxMs": 63.38708299999999,
+          "meanMs": 58.28782499999998
+        },
+        "stop": {
+          "p50Ms": 1.1065830000000005,
+          "p95Ms": 2.2706660000000056,
+          "minMs": 1.0448750000000473,
+          "maxMs": 2.2706660000000056,
+          "meanMs": 1.400174800000002
+        },
+        "total": {
+          "p50Ms": 100.07720899999993,
+          "p95Ms": 107.45150000000001,
+          "minMs": 97.733542,
+          "maxMs": 107.45150000000001,
+          "meanMs": 100.82267519999996
+        }
+      },
+      "stderrLines": 0,
+      "samples": [
+        {
+          "prepareMs": 42.52029200000001,
+          "turnMs": 63.38708299999999,
+          "stopMs": 1.494041999999979,
+          "closeMs": 1.494041999999979,
+          "totalMs": 107.45150000000001,
+          "journalEvents": 7,
+          "changedFiles": 0,
+          "mutationCount": 0,
+          "failed": true,
+          "session": 1
+        },
+        {
+          "prepareMs": 39.17775,
+          "turnMs": 56.25637499999999,
+          "stopMs": 2.2706660000000056,
+          "closeMs": 2.2706660000000056,
+          "totalMs": 97.733542,
+          "journalEvents": 7,
+          "changedFiles": 0,
+          "mutationCount": 0,
+          "failed": true,
+          "session": 2
+        },
+        {
+          "prepareMs": 42.63620800000001,
+          "turnMs": 56.66716699999995,
+          "stopMs": 1.1065830000000005,
+          "closeMs": 1.1065830000000005,
+          "totalMs": 100.43799999999999,
+          "journalEvents": 7,
+          "changedFiles": 0,
+          "mutationCount": 0,
+          "failed": true,
+          "session": 3
+        },
+        {
+          "prepareMs": 40.98033399999997,
+          "turnMs": 56.31875000000002,
+          "stopMs": 1.0847079999999778,
+          "closeMs": 1.0847079999999778,
+          "totalMs": 98.41312499999992,
+          "journalEvents": 7,
+          "changedFiles": 0,
+          "mutationCount": 0,
+          "failed": true,
+          "session": 4
+        },
+        {
+          "prepareMs": 40.18779200000006,
+          "turnMs": 58.809749999999894,
+          "stopMs": 1.0448750000000473,
+          "closeMs": 1.0448750000000473,
+          "totalMs": 100.07720899999993,
+          "journalEvents": 7,
+          "changedFiles": 0,
+          "mutationCount": 0,
+          "failed": true,
+          "session": 5
+        }
+      ]
+    },
+    {
+      "adapter": "pi-agent-core",
+      "scope": "Pi AI plus Agent Core deterministic provider/tool loop",
+      "stopSemantics": "no post-turn session close in Agent Core; recorded stop duration is an explicit no-op",
+      "workload": "text",
+      "mode": "cold",
+      "iterations": 10,
+      "processLaunches": 10,
+      "processCount": 1,
+      "peakRssBytes": 74629120,
+      "runtimeStateBytes": 0,
+      "processWallMs": 1899.9626249999965,
+      "coldProcessWall": {
+        "p50Ms": 168.61604200000147,
+        "p95Ms": 279.1556249999994,
+        "minMs": 163.71958299999824,
+        "maxMs": 279.1556249999994,
+        "meanMs": 189.99626249999966,
+        "includes": "fresh Node process, module loading, adapter/runtime construction, harness setup, adapter-specific fixture provisioning, lifecycle, and teardown",
+        "directlyComparableAcrossAdapters": false
+      },
+      "stages": {
+        "prepare": {
+          "p50Ms": 0.08683300000001282,
+          "p95Ms": 0.09337499999998045,
+          "minMs": 0.0822909999999979,
+          "maxMs": 0.09337499999998045,
+          "meanMs": 0.0876999000000012
+        },
+        "turn": {
+          "p50Ms": 0.8368750000000205,
+          "p95Ms": 1.4769589999999937,
+          "minMs": 0.771583000000021,
+          "maxMs": 1.4769589999999937,
+          "meanMs": 0.9029460000000029
+        },
+        "stop": {
+          "p50Ms": 0,
+          "p95Ms": 0,
+          "minMs": 0,
+          "maxMs": 0,
+          "meanMs": 0
+        },
+        "total": {
+          "p50Ms": 0.9352080000000171,
+          "p95Ms": 1.5800839999999994,
+          "minMs": 0.8647919999999942,
+          "maxMs": 1.5800839999999994,
+          "meanMs": 0.9980708000000078
+        }
+      },
+      "stderrLines": 0,
+      "samples": [
+        {
+          "prepareMs": 0.08554200000000378,
+          "turnMs": 0.7803339999999821,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.872667000000007,
+          "events": 8,
+          "providerCalls": 1,
+          "toolCalls": 0,
+          "failed": false,
+          "launch": 1,
+          "processWallMs": 279.1556249999994
+        },
+        {
+          "prepareMs": 0.09041700000000219,
+          "turnMs": 0.7921669999999779,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.8895420000000058,
+          "events": 8,
+          "providerCalls": 1,
+          "toolCalls": 0,
+          "failed": false,
+          "launch": 2,
+          "processWallMs": 163.71958299999824
+        },
+        {
+          "prepareMs": 0.09129200000000992,
+          "turnMs": 0.8368750000000205,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.9352080000000171,
+          "events": 8,
+          "providerCalls": 1,
+          "toolCalls": 0,
+          "failed": false,
+          "launch": 3,
+          "processWallMs": 168.61604200000147
+        },
+        {
+          "prepareMs": 0.08916600000000585,
+          "turnMs": 0.8245000000000005,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.9205830000000219,
+          "events": 8,
+          "providerCalls": 1,
+          "toolCalls": 0,
+          "failed": false,
+          "launch": 4,
+          "processWallMs": 163.73195900000064
+        },
+        {
+          "prepareMs": 0.0822909999999979,
+          "turnMs": 0.859499999999997,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.9490410000000224,
+          "events": 8,
+          "providerCalls": 1,
+          "toolCalls": 0,
+          "failed": false,
+          "launch": 5,
+          "processWallMs": 166.91512499999953
+        },
+        {
+          "prepareMs": 0.08737500000000864,
+          "turnMs": 0.8793750000000102,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.9740830000000074,
+          "events": 8,
+          "providerCalls": 1,
+          "toolCalls": 0,
+          "failed": false,
+          "launch": 6,
+          "processWallMs": 167.41862499999843
+        },
+        {
+          "prepareMs": 0.08537499999999909,
+          "turnMs": 0.9500420000000247,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 1.0427500000000123,
+          "events": 8,
+          "providerCalls": 1,
+          "toolCalls": 0,
+          "failed": false,
+          "launch": 7,
+          "processWallMs": 178.315125000001
+        },
+        {
+          "prepareMs": 0.08533299999999144,
+          "turnMs": 0.771583000000021,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.8647919999999942,
+          "events": 8,
+          "providerCalls": 1,
+          "toolCalls": 0,
+          "failed": false,
+          "launch": 8,
+          "processWallMs": 259.87783299999865
+        },
+        {
+          "prepareMs": 0.08683300000001282,
+          "turnMs": 0.8581250000000011,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.9519579999999905,
+          "events": 8,
+          "providerCalls": 1,
+          "toolCalls": 0,
+          "failed": false,
+          "launch": 9,
+          "processWallMs": 173.46045800000138
+        },
+        {
+          "prepareMs": 0.09337499999998045,
+          "turnMs": 1.4769589999999937,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 1.5800839999999994,
+          "events": 8,
+          "providerCalls": 1,
+          "toolCalls": 0,
+          "failed": false,
+          "launch": 10,
+          "processWallMs": 178.75224999999773
+        }
+      ]
+    },
+    {
+      "adapter": "pi-agent-core",
+      "scope": "Pi AI plus Agent Core deterministic provider/tool loop",
+      "stopSemantics": "no post-turn session close in Agent Core; recorded stop duration is an explicit no-op",
+      "workload": "text",
+      "mode": "warm",
+      "iterations": 30,
+      "processLaunches": 1,
+      "processCount": 1,
+      "peakRssBytes": 75579392,
+      "runtimeStateBytes": 0,
+      "processWallMs": 170.96241699999882,
+      "stages": {
+        "prepare": {
+          "p50Ms": 0.0023339999999905103,
+          "p95Ms": 0.03612500000002683,
+          "minMs": 0.0012499999999988631,
+          "maxMs": 0.12204099999999585,
+          "meanMs": 0.010916633333332015
+        },
+        "turn": {
+          "p50Ms": 0.012708000000003494,
+          "p95Ms": 0.49475000000001046,
+          "minMs": 0.005749999999977717,
+          "maxMs": 1.0058750000000032,
+          "meanMs": 0.07517483333333057
+        },
+        "stop": {
+          "p50Ms": 0,
+          "p95Ms": 0,
+          "minMs": 0,
+          "maxMs": 0,
+          "meanMs": 0
+        },
+        "total": {
+          "p50Ms": 0.015707999999989397,
+          "p95Ms": 0.4969590000000039,
+          "minMs": 0.0071659999999837964,
+          "maxMs": 1.1354160000000206,
+          "meanMs": 0.08731953333333517
+        }
+      },
+      "stderrLines": 0,
+      "samples": [
+        {
+          "prepareMs": 0.12204099999999585,
+          "turnMs": 1.0058750000000032,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 1.1354160000000206,
+          "events": 8,
+          "providerCalls": 1,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 1
+        },
+        {
+          "prepareMs": 0.011249999999989768,
+          "turnMs": 0.055833000000006905,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.06925000000001091,
+          "events": 8,
+          "providerCalls": 1,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 2
+        },
+        {
+          "prepareMs": 0.009374999999977263,
+          "turnMs": 0.031666000000001304,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.04241700000000037,
+          "events": 8,
+          "providerCalls": 1,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 3
+        },
+        {
+          "prepareMs": 0.006833000000000311,
+          "turnMs": 0.025290999999981523,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.03341700000001424,
+          "events": 8,
+          "providerCalls": 1,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 4
+        },
+        {
+          "prepareMs": 0.007374999999996135,
+          "turnMs": 0.031124999999974534,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.0397920000000056,
+          "events": 8,
+          "providerCalls": 1,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 5
+        },
+        {
+          "prepareMs": 0.006207999999986669,
+          "turnMs": 0.1824579999999969,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.19504200000000083,
+          "events": 8,
+          "providerCalls": 1,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 6
+        },
+        {
+          "prepareMs": 0.03370799999999008,
+          "turnMs": 0.05812499999998977,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.09424999999998818,
+          "events": 8,
+          "providerCalls": 1,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 7
+        },
+        {
+          "prepareMs": 0.02004200000001788,
+          "turnMs": 0.060665999999997666,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.08283300000002214,
+          "events": 8,
+          "providerCalls": 1,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 8
+        },
+        {
+          "prepareMs": 0.01316700000000992,
+          "turnMs": 0.04508300000000531,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.05983400000002348,
+          "events": 8,
+          "providerCalls": 1,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 9
+        },
+        {
+          "prepareMs": 0.03612500000002683,
+          "turnMs": 0.06816699999998832,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.10591700000000515,
+          "events": 8,
+          "providerCalls": 1,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 10
+        },
+        {
+          "prepareMs": 0.006540999999998576,
+          "turnMs": 0.03041600000000244,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.038375000000002046,
+          "events": 8,
+          "providerCalls": 1,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 11
+        },
+        {
+          "prepareMs": 0.01983300000000554,
+          "turnMs": 0.015749999999997044,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.036000000000001364,
+          "events": 8,
+          "providerCalls": 1,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 12
+        },
+        {
+          "prepareMs": 0.002082999999998947,
+          "turnMs": 0.010540999999989253,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.014875000000017735,
+          "events": 8,
+          "providerCalls": 1,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 13
+        },
+        {
+          "prepareMs": 0.0017079999999793927,
+          "turnMs": 0.0085420000000056,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.010499999999979082,
+          "events": 8,
+          "providerCalls": 1,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 14
+        },
+        {
+          "prepareMs": 0.0015420000000005984,
+          "turnMs": 0.49475000000001046,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.4969590000000039,
+          "events": 8,
+          "providerCalls": 1,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 15
+        },
+        {
+          "prepareMs": 0.005124999999992497,
+          "turnMs": 0.015375000000005912,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.020916999999997188,
+          "events": 8,
+          "providerCalls": 1,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 16
+        },
+        {
+          "prepareMs": 0.0023339999999905103,
+          "turnMs": 0.009083000000003949,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.011750000000006366,
+          "events": 8,
+          "providerCalls": 1,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 17
+        },
+        {
+          "prepareMs": 0.0017090000000052896,
+          "turnMs": 0.00741699999997536,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.009334000000023934,
+          "events": 8,
+          "providerCalls": 1,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 18
+        },
+        {
+          "prepareMs": 0.0014999999999929514,
+          "turnMs": 0.006833000000000311,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.008583999999984826,
+          "events": 8,
+          "providerCalls": 1,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 19
+        },
+        {
+          "prepareMs": 0.001458000000013726,
+          "turnMs": 0.006750000000010914,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.008417000000008557,
+          "events": 8,
+          "providerCalls": 1,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 20
+        },
+        {
+          "prepareMs": 0.0014170000000035543,
+          "turnMs": 0.006541999999996051,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.008166999999986047,
+          "events": 8,
+          "providerCalls": 1,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 21
+        },
+        {
+          "prepareMs": 0.0013749999999959073,
+          "turnMs": 0.006416000000001532,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.008000000000009777,
+          "events": 8,
+          "providerCalls": 1,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 22
+        },
+        {
+          "prepareMs": 0.001458000000013726,
+          "turnMs": 0.006458000000009179,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.008082999999999174,
+          "events": 8,
+          "providerCalls": 1,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 23
+        },
+        {
+          "prepareMs": 0.0013339999999857355,
+          "turnMs": 0.006458000000009179,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.007999999999981355,
+          "events": 8,
+          "providerCalls": 1,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 24
+        },
+        {
+          "prepareMs": 0.001333000000016682,
+          "turnMs": 0.011957999999992808,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.013958000000002357,
+          "events": 8,
+          "providerCalls": 1,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 25
+        },
+        {
+          "prepareMs": 0.003124999999982947,
+          "turnMs": 0.014416999999980362,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.017875000000003638,
+          "events": 8,
+          "providerCalls": 1,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 26
+        },
+        {
+          "prepareMs": 0.0019169999999917309,
+          "turnMs": 0.008499999999997954,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.010666999999983773,
+          "events": 8,
+          "providerCalls": 1,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 27
+        },
+        {
+          "prepareMs": 0.0027080000000125892,
+          "turnMs": 0.012708000000003494,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.015707999999989397,
+          "events": 8,
+          "providerCalls": 1,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 28
+        },
+        {
+          "prepareMs": 0.0016249999999899956,
+          "turnMs": 0.006292000000001963,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.008082999999999174,
+          "events": 8,
+          "providerCalls": 1,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 29
+        },
+        {
+          "prepareMs": 0.0012499999999988631,
+          "turnMs": 0.005749999999977717,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.0071659999999837964,
+          "events": 8,
+          "providerCalls": 1,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 30
+        }
+      ]
+    },
+    {
+      "adapter": "pi-agent-core",
+      "scope": "Pi AI plus Agent Core deterministic provider/tool loop",
+      "stopSemantics": "no post-turn session close in Agent Core; recorded stop duration is an explicit no-op",
+      "workload": "edit",
+      "mode": "cold",
+      "iterations": 10,
+      "processLaunches": 10,
+      "processCount": 1,
+      "peakRssBytes": 74678272,
+      "runtimeStateBytes": 0,
+      "processWallMs": 1866.5664169999982,
+      "coldProcessWall": {
+        "p50Ms": 179.4255000000012,
+        "p95Ms": 217.73349999999846,
+        "minMs": 171.37558300000092,
+        "maxMs": 217.73349999999846,
+        "meanMs": 186.65664169999982,
+        "includes": "fresh Node process, module loading, adapter/runtime construction, harness setup, adapter-specific fixture provisioning, lifecycle, and teardown",
+        "directlyComparableAcrossAdapters": false
+      },
+      "stages": {
+        "prepare": {
+          "p50Ms": 0.1178329999999903,
+          "p95Ms": 0.16150000000001796,
+          "minMs": 0.0958750000000066,
+          "maxMs": 0.16150000000001796,
+          "meanMs": 0.12477090000000146
+        },
+        "turn": {
+          "p50Ms": 2.9692079999999805,
+          "p95Ms": 5.015958000000012,
+          "minMs": 2.7195000000000107,
+          "maxMs": 5.015958000000012,
+          "meanMs": 3.439495800000009
+        },
+        "stop": {
+          "p50Ms": 0,
+          "p95Ms": 0,
+          "minMs": 0,
+          "maxMs": 0,
+          "meanMs": 0
+        },
+        "total": {
+          "p50Ms": 3.1355000000000075,
+          "p95Ms": 5.162915999999996,
+          "minMs": 2.8288749999999823,
+          "maxMs": 5.162915999999996,
+          "meanMs": 3.5743292999999996
+        }
+      },
+      "stderrLines": 0,
+      "samples": [
+        {
+          "prepareMs": 0.12387499999999818,
+          "turnMs": 2.8717499999999916,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 3.0062499999999943,
+          "events": 16,
+          "providerCalls": 2,
+          "toolCalls": 1,
+          "failed": false,
+          "launch": 1,
+          "processWallMs": 188.24025000000256
+        },
+        {
+          "prepareMs": 0.16150000000001796,
+          "turnMs": 3.2328329999999994,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 3.4027090000000157,
+          "events": 16,
+          "providerCalls": 2,
+          "toolCalls": 1,
+          "failed": false,
+          "launch": 2,
+          "processWallMs": 178.53587499999776
+        },
+        {
+          "prepareMs": 0.10141699999999787,
+          "turnMs": 2.7195000000000107,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 2.8288749999999823,
+          "events": 16,
+          "providerCalls": 2,
+          "toolCalls": 1,
+          "failed": false,
+          "launch": 3,
+          "processWallMs": 176.35241699999824
+        },
+        {
+          "prepareMs": 0.11624999999997954,
+          "turnMs": 3.700958000000014,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 3.825833999999986,
+          "events": 16,
+          "providerCalls": 2,
+          "toolCalls": 1,
+          "failed": false,
+          "launch": 4,
+          "processWallMs": 171.37558300000092
+        },
+        {
+          "prepareMs": 0.15850000000000364,
+          "turnMs": 2.9692079999999805,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 3.1355000000000075,
+          "events": 16,
+          "providerCalls": 2,
+          "toolCalls": 1,
+          "failed": false,
+          "launch": 5,
+          "processWallMs": 201.9843329999967
+        },
+        {
+          "prepareMs": 0.0958750000000066,
+          "turnMs": 2.8282090000000153,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 2.93425000000002,
+          "events": 16,
+          "providerCalls": 2,
+          "toolCalls": 1,
+          "failed": false,
+          "launch": 6,
+          "processWallMs": 179.4255000000012
+        },
+        {
+          "prepareMs": 0.13641700000002288,
+          "turnMs": 3.4792090000000258,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 3.6258750000000077,
+          "events": 16,
+          "providerCalls": 2,
+          "toolCalls": 1,
+          "failed": false,
+          "launch": 7,
+          "processWallMs": 188.03870800000004
+        },
+        {
+          "prepareMs": 0.1178329999999903,
+          "turnMs": 2.748000000000019,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 2.874291999999997,
+          "events": 16,
+          "providerCalls": 2,
+          "toolCalls": 1,
+          "failed": false,
+          "launch": 8,
+          "processWallMs": 191.70220900000277
+        },
+        {
+          "prepareMs": 0.10883400000000165,
+          "turnMs": 4.82933300000002,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 4.946791999999988,
+          "events": 16,
+          "providerCalls": 2,
+          "toolCalls": 1,
+          "failed": false,
+          "launch": 9,
+          "processWallMs": 173.17804199999955
+        },
+        {
+          "prepareMs": 0.127207999999996,
+          "turnMs": 5.015958000000012,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 5.162915999999996,
+          "events": 16,
+          "providerCalls": 2,
+          "toolCalls": 1,
+          "failed": false,
+          "launch": 10,
+          "processWallMs": 217.73349999999846
+        }
+      ]
+    },
+    {
+      "adapter": "pi-agent-core",
+      "scope": "Pi AI plus Agent Core deterministic provider/tool loop",
+      "stopSemantics": "no post-turn session close in Agent Core; recorded stop duration is an explicit no-op",
+      "workload": "edit",
+      "mode": "warm",
+      "iterations": 30,
+      "processLaunches": 1,
+      "processCount": 1,
+      "peakRssBytes": 76759040,
+      "runtimeStateBytes": 0,
+      "processWallMs": 253.2690419999999,
+      "stages": {
+        "prepare": {
+          "p50Ms": 0.009500000000002728,
+          "p95Ms": 0.12175000000002001,
+          "minMs": 0.004291999999992413,
+          "maxMs": 1.2291250000000105,
+          "meanMs": 0.06850963333333482
+        },
+        "turn": {
+          "p50Ms": 0.15737500000000182,
+          "p95Ms": 0.9098339999999894,
+          "minMs": 0.05283400000001848,
+          "maxMs": 3.8857920000000092,
+          "meanMs": 0.39809320000000054
+        },
+        "stop": {
+          "p50Ms": 0,
+          "p95Ms": 0,
+          "minMs": 0,
+          "maxMs": 0,
+          "meanMs": 0
+        },
+        "total": {
+          "p50Ms": 0.19716600000000994,
+          "p95Ms": 2.1400409999999965,
+          "minMs": 0.0573750000000075,
+          "maxMs": 4.0064160000000015,
+          "meanMs": 0.4681776999999992
+        }
+      },
+      "stderrLines": 0,
+      "samples": [
+        {
+          "prepareMs": 0.1113330000000019,
+          "turnMs": 3.8857920000000092,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 4.0064160000000015,
+          "events": 16,
+          "providerCalls": 2,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 1
+        },
+        {
+          "prepareMs": 0.11654199999998127,
+          "turnMs": 0.8518339999999966,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.9713339999999846,
+          "events": 16,
+          "providerCalls": 2,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 2
+        },
+        {
+          "prepareMs": 0.12175000000002001,
+          "turnMs": 0.5622920000000136,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.6880409999999983,
+          "events": 16,
+          "providerCalls": 2,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 3
+        },
+        {
+          "prepareMs": 0.02025000000000432,
+          "turnMs": 0.21762499999999818,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.23974999999998658,
+          "events": 16,
+          "providerCalls": 2,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 4
+        },
+        {
+          "prepareMs": 0.01587500000002251,
+          "turnMs": 0.4117080000000044,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.42966599999999744,
+          "events": 16,
+          "providerCalls": 2,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 5
+        },
+        {
+          "prepareMs": 0.016416999999989912,
+          "turnMs": 0.4597919999999931,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.4786670000000015,
+          "events": 16,
+          "providerCalls": 2,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 6
+        },
+        {
+          "prepareMs": 0.09549999999998704,
+          "turnMs": 0.8769170000000202,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.9749169999999765,
+          "events": 16,
+          "providerCalls": 2,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 7
+        },
+        {
+          "prepareMs": 0.020624999999995453,
+          "turnMs": 0.2717089999999871,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.29425000000000523,
+          "events": 16,
+          "providerCalls": 2,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 8
+        },
+        {
+          "prepareMs": 0.025958000000002812,
+          "turnMs": 0.6457080000000133,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.6741660000000138,
+          "events": 16,
+          "providerCalls": 2,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 9
+        },
+        {
+          "prepareMs": 0.10737499999999045,
+          "turnMs": 0.46708300000000236,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.5772499999999923,
+          "events": 16,
+          "providerCalls": 2,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 10
+        },
+        {
+          "prepareMs": 0.013707999999979847,
+          "turnMs": 0.1225419999999815,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.13837499999999636,
+          "events": 16,
+          "providerCalls": 2,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 11
+        },
+        {
+          "prepareMs": 0.0072499999999990905,
+          "turnMs": 0.09287499999999227,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.10079099999998675,
+          "events": 16,
+          "providerCalls": 2,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 12
+        },
+        {
+          "prepareMs": 0.005792000000013786,
+          "turnMs": 0.2005839999999921,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.20720900000000597,
+          "events": 16,
+          "providerCalls": 2,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 13
+        },
+        {
+          "prepareMs": 0.00858299999998735,
+          "turnMs": 0.11062499999999886,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.12008299999999394,
+          "events": 16,
+          "providerCalls": 2,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 14
+        },
+        {
+          "prepareMs": 0.010000000000019327,
+          "turnMs": 0.1063750000000141,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.11691700000000083,
+          "events": 16,
+          "providerCalls": 2,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 15
+        },
+        {
+          "prepareMs": 0.006332999999983713,
+          "turnMs": 0.07383300000000759,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.08091699999999946,
+          "events": 16,
+          "providerCalls": 2,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 16
+        },
+        {
+          "prepareMs": 0.006041000000010399,
+          "turnMs": 0.06462499999997817,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.07099999999999795,
+          "events": 16,
+          "providerCalls": 2,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 17
+        },
+        {
+          "prepareMs": 0.015542000000010603,
+          "turnMs": 0.09241699999998332,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.108791999999994,
+          "events": 16,
+          "providerCalls": 2,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 18
+        },
+        {
+          "prepareMs": 0.005291999999997188,
+          "turnMs": 0.06441599999999426,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.07016699999999787,
+          "events": 16,
+          "providerCalls": 2,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 19
+        },
+        {
+          "prepareMs": 0.00595799999999258,
+          "turnMs": 0.30570900000000734,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.3134170000000154,
+          "events": 16,
+          "providerCalls": 2,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 20
+        },
+        {
+          "prepareMs": 0.038666000000006306,
+          "turnMs": 0.15737500000000182,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.19716600000000994,
+          "events": 16,
+          "providerCalls": 2,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 21
+        },
+        {
+          "prepareMs": 1.2291250000000105,
+          "turnMs": 0.9098339999999894,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 2.1400409999999965,
+          "events": 16,
+          "providerCalls": 2,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 22
+        },
+        {
+          "prepareMs": 0.009500000000002728,
+          "turnMs": 0.0782090000000153,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.0881249999999909,
+          "events": 16,
+          "providerCalls": 2,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 23
+        },
+        {
+          "prepareMs": 0.005625000000009095,
+          "turnMs": 0.10520800000000463,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.1114159999999913,
+          "events": 16,
+          "providerCalls": 2,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 24
+        },
+        {
+          "prepareMs": 0.008583000000015772,
+          "turnMs": 0.2650000000000148,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.2741250000000264,
+          "events": 16,
+          "providerCalls": 2,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 25
+        },
+        {
+          "prepareMs": 0.005707999999998492,
+          "turnMs": 0.12466600000001904,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.13100000000000023,
+          "events": 16,
+          "providerCalls": 2,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 26
+        },
+        {
+          "prepareMs": 0.0072499999999990905,
+          "turnMs": 0.24366699999998787,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.2513749999999959,
+          "events": 16,
+          "providerCalls": 2,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 27
+        },
+        {
+          "prepareMs": 0.004958000000016227,
+          "turnMs": 0.06808399999999892,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.07337499999999864,
+          "events": 16,
+          "providerCalls": 2,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 28
+        },
+        {
+          "prepareMs": 0.005458000000004404,
+          "turnMs": 0.0534579999999778,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.05920800000001236,
+          "events": 16,
+          "providerCalls": 2,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 29
+        },
+        {
+          "prepareMs": 0.004291999999992413,
+          "turnMs": 0.05283400000001848,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.0573750000000075,
+          "events": 16,
+          "providerCalls": 2,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 30
+        }
+      ]
+    },
+    {
+      "adapter": "pi-agent-core",
+      "scope": "Pi AI plus Agent Core deterministic provider/tool loop",
+      "stopSemantics": "no post-turn session close in Agent Core; recorded stop duration is an explicit no-op",
+      "workload": "fault",
+      "mode": "fault-injection",
+      "iterations": 5,
+      "processLaunches": 1,
+      "processCount": 1,
+      "peakRssBytes": 74383360,
+      "runtimeStateBytes": 0,
+      "processWallMs": 208.3261249999996,
+      "stages": {
+        "prepare": {
+          "p50Ms": 0.008207999999996218,
+          "p95Ms": 0.10316700000001333,
+          "minMs": 0.007125000000002046,
+          "maxMs": 0.10316700000001333,
+          "meanMs": 0.02769180000000233
+        },
+        "turn": {
+          "p50Ms": 0.028499999999979764,
+          "p95Ms": 0.9480420000000152,
+          "minMs": 0.019666999999998325,
+          "maxMs": 0.9480420000000152,
+          "meanMs": 0.21661679999999706
+        },
+        "stop": {
+          "p50Ms": 0,
+          "p95Ms": 0,
+          "minMs": 0,
+          "maxMs": 0,
+          "meanMs": 0
+        },
+        "total": {
+          "p50Ms": 0.038207999999997355,
+          "p95Ms": 1.1245000000000118,
+          "minMs": 0.02845800000000054,
+          "maxMs": 1.1245000000000118,
+          "meanMs": 0.2603082000000029
+        }
+      },
+      "stderrLines": 0,
+      "samples": [
+        {
+          "prepareMs": 0.10316700000001333,
+          "turnMs": 0.9480420000000152,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 1.1245000000000118,
+          "events": 8,
+          "providerCalls": 1,
+          "toolCalls": 0,
+          "failed": true,
+          "session": 1
+        },
+        {
+          "prepareMs": 0.012459000000006881,
+          "turnMs": 0.062375000000002956,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.07733400000000756,
+          "events": 8,
+          "providerCalls": 1,
+          "toolCalls": 0,
+          "failed": true,
+          "session": 2
+        },
+        {
+          "prepareMs": 0.008207999999996218,
+          "turnMs": 0.028499999999979764,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.038207999999997355,
+          "events": 8,
+          "providerCalls": 1,
+          "toolCalls": 0,
+          "failed": true,
+          "session": 3
+        },
+        {
+          "prepareMs": 0.007125000000002046,
+          "turnMs": 0.024499999999989086,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.03304099999999721,
+          "events": 8,
+          "providerCalls": 1,
+          "toolCalls": 0,
+          "failed": true,
+          "session": 4
+        },
+        {
+          "prepareMs": 0.007499999999993179,
+          "turnMs": 0.019666999999998325,
+          "stopMs": 0,
+          "closeMs": 0,
+          "totalMs": 0.02845800000000054,
+          "events": 8,
+          "providerCalls": 1,
+          "toolCalls": 0,
+          "failed": true,
+          "session": 5
+        }
+      ]
+    },
+    {
+      "adapter": "kandev-acp-mock",
+      "scope": "Kandev mock-agent ACP loop only",
+      "stopSemantics": "ACP session/close request-response round trip",
+      "workload": "text",
+      "mode": "cold",
+      "iterations": 10,
+      "processLaunches": 10,
+      "processCount": 2,
+      "peakRssBytes": 62341120,
+      "runtimeStateBytes": 0,
+      "processWallMs": 750.882585000003,
+      "coldProcessWall": {
+        "p50Ms": 72.76945800000249,
+        "p95Ms": 94.31112500000017,
+        "minMs": 72.16541700000016,
+        "maxMs": 94.31112500000017,
+        "meanMs": 75.08825850000031,
+        "includes": "fresh Node process, module loading, adapter/runtime construction, harness setup, adapter-specific fixture provisioning, lifecycle, and teardown",
+        "directlyComparableAcrossAdapters": false
+      },
+      "stages": {
+        "prepare": {
+          "p50Ms": 0.23375000000000057,
+          "p95Ms": 0.492042000000005,
+          "minMs": 0.2142079999999993,
+          "maxMs": 0.492042000000005,
+          "meanMs": 0.2680415000000004
+        },
+        "turn": {
+          "p50Ms": 0.264249999999997,
+          "p95Ms": 0.4247920000000107,
+          "minMs": 0.2352910000000037,
+          "maxMs": 0.4247920000000107,
+          "meanMs": 0.2887457000000005
+        },
+        "stop": {
+          "p50Ms": 0.1318330000000003,
+          "p95Ms": 0.16304199999999724,
+          "minMs": 0.10887499999999761,
+          "maxMs": 0.16304199999999724,
+          "meanMs": 0.135037599999999
+        },
+        "total": {
+          "p50Ms": 0.640749999999997,
+          "p95Ms": 1.015583999999997,
+          "minMs": 0.598708000000002,
+          "maxMs": 1.015583999999997,
+          "meanMs": 0.7124624999999994
+        }
+      },
+      "stderrLines": 0,
+      "samples": [
+        {
+          "prepareMs": 0.3220409999999987,
+          "turnMs": 0.4247920000000107,
+          "stopMs": 0.10887499999999761,
+          "closeMs": 0.10887499999999761,
+          "totalMs": 0.9129580000000033,
+          "notifications": 2,
+          "toolCalls": 0,
+          "failed": false,
+          "launch": 1,
+          "processWallMs": 94.31112500000017
+        },
+        {
+          "prepareMs": 0.22750000000000625,
+          "turnMs": 0.2394170000000031,
+          "stopMs": 0.15854200000000418,
+          "closeMs": 0.15854200000000418,
+          "totalMs": 0.640749999999997,
+          "notifications": 2,
+          "toolCalls": 0,
+          "failed": false,
+          "launch": 2,
+          "processWallMs": 73.21445799999856
+        },
+        {
+          "prepareMs": 0.23375000000000057,
+          "turnMs": 0.2352910000000037,
+          "stopMs": 0.11649999999999494,
+          "closeMs": 0.11649999999999494,
+          "totalMs": 0.598708000000002,
+          "notifications": 2,
+          "toolCalls": 0,
+          "failed": false,
+          "launch": 3,
+          "processWallMs": 73.49937499999942
+        },
+        {
+          "prepareMs": 0.492042000000005,
+          "turnMs": 0.34599999999999653,
+          "stopMs": 0.16262499999999847,
+          "closeMs": 0.16262499999999847,
+          "totalMs": 1.015583999999997,
+          "notifications": 2,
+          "toolCalls": 0,
+          "failed": false,
+          "launch": 4,
+          "processWallMs": 72.33791700000074
+        },
+        {
+          "prepareMs": 0.24766699999999986,
+          "turnMs": 0.2974579999999989,
+          "stopMs": 0.16304199999999724,
+          "closeMs": 0.16304199999999724,
+          "totalMs": 0.7214159999999978,
+          "notifications": 2,
+          "toolCalls": 0,
+          "failed": false,
+          "launch": 5,
+          "processWallMs": 72.16541700000016
+        },
+        {
+          "prepareMs": 0.2546249999999972,
+          "turnMs": 0.27016599999999613,
+          "stopMs": 0.13558399999999438,
+          "closeMs": 0.13558399999999438,
+          "totalMs": 0.6752910000000014,
+          "notifications": 2,
+          "toolCalls": 0,
+          "failed": false,
+          "launch": 6,
+          "processWallMs": 73.56537499999831
+        },
+        {
+          "prepareMs": 0.23237499999999756,
+          "turnMs": 0.3125,
+          "stopMs": 0.13258400000000137,
+          "closeMs": 0.13258400000000137,
+          "totalMs": 0.6896249999999995,
+          "notifications": 2,
+          "toolCalls": 0,
+          "failed": false,
+          "launch": 7,
+          "processWallMs": 72.76945800000249
+        },
+        {
+          "prepareMs": 0.22066599999999426,
+          "turnMs": 0.25516700000000014,
+          "stopMs": 0.1318330000000003,
+          "closeMs": 0.1318330000000003,
+          "totalMs": 0.6206249999999969,
+          "notifications": 2,
+          "toolCalls": 0,
+          "failed": false,
+          "launch": 8,
+          "processWallMs": 72.55995900000198
+        },
+        {
+          "prepareMs": 0.2142079999999993,
+          "turnMs": 0.264249999999997,
+          "stopMs": 0.12491599999999892,
+          "closeMs": 0.12491599999999892,
+          "totalMs": 0.6184590000000014,
+          "notifications": 2,
+          "toolCalls": 0,
+          "failed": false,
+          "launch": 9,
+          "processWallMs": 72.75866700000188
+        },
+        {
+          "prepareMs": 0.23554100000000489,
+          "turnMs": 0.24241599999999863,
+          "stopMs": 0.11587500000000261,
+          "closeMs": 0.11587500000000261,
+          "totalMs": 0.6312089999999984,
+          "notifications": 2,
+          "toolCalls": 0,
+          "failed": false,
+          "launch": 10,
+          "processWallMs": 73.7008339999993
+        }
+      ]
+    },
+    {
+      "adapter": "kandev-acp-mock",
+      "scope": "Kandev mock-agent ACP loop only",
+      "stopSemantics": "ACP session/close request-response round trip",
+      "workload": "text",
+      "mode": "warm",
+      "iterations": 30,
+      "processLaunches": 1,
+      "processCount": 2,
+      "peakRssBytes": 67485696,
+      "runtimeStateBytes": 0,
+      "processWallMs": 153.67016700000022,
+      "stages": {
+        "prepare": {
+          "p50Ms": 0.16254099999999028,
+          "p95Ms": 0.40858300000000725,
+          "minMs": 0.09229100000000301,
+          "maxMs": 0.4535839999999993,
+          "meanMs": 0.19477089999999986
+        },
+        "turn": {
+          "p50Ms": 0.1443750000000108,
+          "p95Ms": 0.39504200000000367,
+          "minMs": 0.11183300000000429,
+          "maxMs": 0.8160839999999965,
+          "meanMs": 0.18768330000000003
+        },
+        "stop": {
+          "p50Ms": 0.07179099999999039,
+          "p95Ms": 0.27575000000000216,
+          "minMs": 0.04695900000000108,
+          "maxMs": 1.0203340000000054,
+          "meanMs": 0.1147013666666659
+        },
+        "total": {
+          "p50Ms": 0.4019170000000116,
+          "p95Ms": 1.495750000000001,
+          "minMs": 0.2800419999999946,
+          "maxMs": 1.5929159999999882,
+          "meanMs": 0.5017860666666664
+        }
+      },
+      "stderrLines": 0,
+      "samples": [
+        {
+          "prepareMs": 0.24354200000000503,
+          "turnMs": 0.24358399999999847,
+          "stopMs": 0.143416000000002,
+          "closeMs": 0.143416000000002,
+          "totalMs": 0.6435829999999996,
+          "notifications": 2,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 1
+        },
+        {
+          "prepareMs": 0.394999999999996,
+          "turnMs": 0.8160839999999965,
+          "stopMs": 0.27575000000000216,
+          "closeMs": 0.27575000000000216,
+          "totalMs": 1.495750000000001,
+          "notifications": 2,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 2
+        },
+        {
+          "prepareMs": 0.4535839999999993,
+          "turnMs": 0.20291599999999477,
+          "stopMs": 0.11091599999999602,
+          "closeMs": 0.11091599999999602,
+          "totalMs": 0.7727080000000015,
+          "notifications": 2,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 3
+        },
+        {
+          "prepareMs": 0.16170899999999477,
+          "turnMs": 0.18470800000000054,
+          "stopMs": 0.07279099999999517,
+          "closeMs": 0.07279099999999517,
+          "totalMs": 0.4241659999999996,
+          "notifications": 2,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 4
+        },
+        {
+          "prepareMs": 0.18329200000000867,
+          "turnMs": 0.13058399999999892,
+          "stopMs": 0.0835000000000008,
+          "closeMs": 0.0835000000000008,
+          "totalMs": 0.4019170000000116,
+          "notifications": 2,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 5
+        },
+        {
+          "prepareMs": 0.16254099999999028,
+          "turnMs": 0.1701670000000064,
+          "stopMs": 0.07695900000000222,
+          "closeMs": 0.07695900000000222,
+          "totalMs": 0.4160830000000004,
+          "notifications": 2,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 6
+        },
+        {
+          "prepareMs": 0.12624999999999886,
+          "turnMs": 0.12758300000000133,
+          "stopMs": 0.07424999999999216,
+          "closeMs": 0.07424999999999216,
+          "totalMs": 0.3333330000000103,
+          "notifications": 2,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 7
+        },
+        {
+          "prepareMs": 0.23041700000000276,
+          "turnMs": 0.18337499999999807,
+          "stopMs": 0.07883300000000304,
+          "closeMs": 0.07883300000000304,
+          "totalMs": 0.5002920000000017,
+          "notifications": 2,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 8
+        },
+        {
+          "prepareMs": 0.16920799999999758,
+          "turnMs": 0.13741600000000176,
+          "stopMs": 0.08387500000000614,
+          "closeMs": 0.08387500000000614,
+          "totalMs": 0.3958340000000078,
+          "notifications": 2,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 9
+        },
+        {
+          "prepareMs": 0.17775000000000318,
+          "turnMs": 0.1443750000000108,
+          "stopMs": 0.06012499999999932,
+          "closeMs": 0.06012499999999932,
+          "totalMs": 0.38845799999999997,
+          "notifications": 2,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 10
+        },
+        {
+          "prepareMs": 0.13129200000000196,
+          "turnMs": 0.1252500000000083,
+          "stopMs": 0.08595900000000256,
+          "closeMs": 0.08595900000000256,
+          "totalMs": 0.346500000000006,
+          "notifications": 2,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 11
+        },
+        {
+          "prepareMs": 0.11812500000000625,
+          "turnMs": 0.1228749999999934,
+          "stopMs": 0.06141700000000583,
+          "closeMs": 0.06141700000000583,
+          "totalMs": 0.30537499999999795,
+          "notifications": 2,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 12
+        },
+        {
+          "prepareMs": 0.12462500000000887,
+          "turnMs": 0.13474999999999682,
+          "stopMs": 0.055665999999988,
+          "closeMs": 0.055665999999988,
+          "totalMs": 0.31775000000000375,
+          "notifications": 2,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 13
+        },
+        {
+          "prepareMs": 0.1290000000000049,
+          "turnMs": 0.39504200000000367,
+          "stopMs": 0.14991699999998787,
+          "closeMs": 0.14991699999998787,
+          "totalMs": 0.676708000000005,
+          "notifications": 2,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 14
+        },
+        {
+          "prepareMs": 0.16366699999998957,
+          "turnMs": 0.14020800000000122,
+          "stopMs": 0.10037499999999966,
+          "closeMs": 0.10037499999999966,
+          "totalMs": 0.40816599999999426,
+          "notifications": 2,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 15
+        },
+        {
+          "prepareMs": 0.40858300000000725,
+          "turnMs": 0.1873329999999953,
+          "stopMs": 0.0660000000000025,
+          "closeMs": 0.0660000000000025,
+          "totalMs": 0.6671249999999986,
+          "notifications": 2,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 16
+        },
+        {
+          "prepareMs": 0.11183300000000429,
+          "turnMs": 0.11737499999999557,
+          "stopMs": 0.06879200000000196,
+          "closeMs": 0.06879200000000196,
+          "totalMs": 0.3009169999999983,
+          "notifications": 2,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 17
+        },
+        {
+          "prepareMs": 0.11591700000001026,
+          "turnMs": 0.17129099999999653,
+          "stopMs": 0.058417000000005714,
+          "closeMs": 0.058417000000005714,
+          "totalMs": 0.34891600000000267,
+          "notifications": 2,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 18
+        },
+        {
+          "prepareMs": 0.34483399999999165,
+          "turnMs": 0.13733299999999815,
+          "stopMs": 0.06987499999999613,
+          "closeMs": 0.06987499999999613,
+          "totalMs": 0.5544170000000008,
+          "notifications": 2,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 19
+        },
+        {
+          "prepareMs": 0.09229100000000301,
+          "turnMs": 0.11183300000000429,
+          "stopMs": 0.07295799999999986,
+          "closeMs": 0.07295799999999986,
+          "totalMs": 0.2800419999999946,
+          "notifications": 2,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 20
+        },
+        {
+          "prepareMs": 0.2447079999999886,
+          "turnMs": 0.15824999999999534,
+          "stopMs": 0.07162499999999739,
+          "closeMs": 0.07162499999999739,
+          "totalMs": 0.4795000000000016,
+          "notifications": 2,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 21
+        },
+        {
+          "prepareMs": 0.15091600000000938,
+          "turnMs": 0.15020800000000634,
+          "stopMs": 0.06866700000000492,
+          "closeMs": 0.06866700000000492,
+          "totalMs": 0.37358299999999645,
+          "notifications": 2,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 22
+        },
+        {
+          "prepareMs": 0.11741700000000321,
+          "turnMs": 0.12066699999999742,
+          "stopMs": 0.07516599999999585,
+          "closeMs": 0.07516599999999585,
+          "totalMs": 0.31604199999999594,
+          "notifications": 2,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 23
+        },
+        {
+          "prepareMs": 0.10587500000001171,
+          "turnMs": 0.12570900000000051,
+          "stopMs": 0.04695900000000108,
+          "closeMs": 0.04695900000000108,
+          "totalMs": 0.28129199999999344,
+          "notifications": 2,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 24
+        },
+        {
+          "prepareMs": 0.12595799999999713,
+          "turnMs": 0.1214999999999975,
+          "stopMs": 0.05037499999998829,
+          "closeMs": 0.05037499999998829,
+          "totalMs": 0.3002089999999953,
+          "notifications": 2,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 25
+        },
+        {
+          "prepareMs": 0.14954200000001094,
+          "turnMs": 0.1233749999999958,
+          "stopMs": 0.054500000000004434,
+          "closeMs": 0.054500000000004434,
+          "totalMs": 0.3315419999999989,
+          "notifications": 2,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 26
+        },
+        {
+          "prepareMs": 0.3248339999999956,
+          "turnMs": 0.24250000000000682,
+          "stopMs": 1.0203340000000054,
+          "closeMs": 1.0203340000000054,
+          "totalMs": 1.5929159999999882,
+          "notifications": 2,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 27
+        },
+        {
+          "prepareMs": 0.1894580000000019,
+          "turnMs": 0.2357499999999959,
+          "stopMs": 0.07179099999999039,
+          "closeMs": 0.07179099999999039,
+          "totalMs": 0.5008750000000077,
+          "notifications": 2,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 28
+        },
+        {
+          "prepareMs": 0.2039999999999793,
+          "turnMs": 0.1867080000000101,
+          "stopMs": 0.06745800000001623,
+          "closeMs": 0.06745800000001623,
+          "totalMs": 0.4627079999999921,
+          "notifications": 2,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 29
+        },
+        {
+          "prepareMs": 0.18695899999997323,
+          "turnMs": 0.18174999999999386,
+          "stopMs": 0.06437499999998408,
+          "closeMs": 0.06437499999998408,
+          "totalMs": 0.43687499999998636,
+          "notifications": 2,
+          "toolCalls": 0,
+          "failed": false,
+          "session": 30
+        }
+      ]
+    },
+    {
+      "adapter": "kandev-acp-mock",
+      "scope": "Kandev mock-agent ACP loop only",
+      "stopSemantics": "ACP session/close request-response round trip",
+      "workload": "edit",
+      "mode": "cold",
+      "iterations": 10,
+      "processLaunches": 10,
+      "processCount": 2,
+      "peakRssBytes": 62324736,
+      "runtimeStateBytes": 0,
+      "processWallMs": 726.2519179999908,
+      "coldProcessWall": {
+        "p50Ms": 72.38558299999931,
+        "p95Ms": 75.27495899999849,
+        "minMs": 70.94208299999809,
+        "maxMs": 75.27495899999849,
+        "meanMs": 72.62519179999909,
+        "includes": "fresh Node process, module loading, adapter/runtime construction, harness setup, adapter-specific fixture provisioning, lifecycle, and teardown",
+        "directlyComparableAcrossAdapters": false
+      },
+      "stages": {
+        "prepare": {
+          "p50Ms": 0.24145899999999898,
+          "p95Ms": 0.3253750000000011,
+          "minMs": 0.20929100000000034,
+          "maxMs": 0.3253750000000011,
+          "meanMs": 0.25043760000000004
+        },
+        "turn": {
+          "p50Ms": 0.2753750000000039,
+          "p95Ms": 0.3343750000000014,
+          "minMs": 0.24012500000000614,
+          "maxMs": 0.3343750000000014,
+          "meanMs": 0.2834376000000013
+        },
+        "stop": {
+          "p50Ms": 0.13245799999999974,
+          "p95Ms": 0.16220799999999969,
+          "minMs": 0.12112499999999926,
+          "maxMs": 0.16220799999999969,
+          "meanMs": 0.13891650000000055
+        },
+        "total": {
+          "p50Ms": 0.6961660000000052,
+          "p95Ms": 0.8145000000000024,
+          "minMs": 0.6048329999999993,
+          "maxMs": 0.8145000000000024,
+          "meanMs": 0.6923665000000007
+        }
+      },
+      "stderrLines": 0,
+      "samples": [
+        {
+          "prepareMs": 0.21262500000000273,
+          "turnMs": 0.28258399999999995,
+          "stopMs": 0.12112499999999926,
+          "closeMs": 0.12112499999999926,
+          "totalMs": 0.6321249999999949,
+          "notifications": 4,
+          "toolCalls": 1,
+          "failed": false,
+          "launch": 1,
+          "processWallMs": 72.29637499999808
+        },
+        {
+          "prepareMs": 0.25491699999999895,
+          "turnMs": 0.27158400000000427,
+          "stopMs": 0.1607919999999936,
+          "closeMs": 0.1607919999999936,
+          "totalMs": 0.7035000000000053,
+          "notifications": 4,
+          "toolCalls": 1,
+          "failed": false,
+          "launch": 2,
+          "processWallMs": 73.72620800000004
+        },
+        {
+          "prepareMs": 0.259999999999998,
+          "turnMs": 0.24012500000000614,
+          "stopMs": 0.1289160000000038,
+          "closeMs": 0.1289160000000038,
+          "totalMs": 0.6445000000000007,
+          "notifications": 4,
+          "toolCalls": 1,
+          "failed": false,
+          "launch": 3,
+          "processWallMs": 75.27495899999849
+        },
+        {
+          "prepareMs": 0.2839999999999989,
+          "turnMs": 0.3343750000000014,
+          "stopMs": 0.16220799999999969,
+          "closeMs": 0.16220799999999969,
+          "totalMs": 0.8002499999999984,
+          "notifications": 4,
+          "toolCalls": 1,
+          "failed": false,
+          "launch": 4,
+          "processWallMs": 72.61608400000114
+        },
+        {
+          "prepareMs": 0.20929100000000034,
+          "turnMs": 0.2538330000000002,
+          "stopMs": 0.12650000000000006,
+          "closeMs": 0.12650000000000006,
+          "totalMs": 0.6048329999999993,
+          "notifications": 4,
+          "toolCalls": 1,
+          "failed": false,
+          "launch": 5,
+          "processWallMs": 72.38558299999931
+        },
+        {
+          "prepareMs": 0.24145899999999898,
+          "turnMs": 0.301249999999996,
+          "stopMs": 0.1412079999999989,
+          "closeMs": 0.1412079999999989,
+          "totalMs": 0.7007079999999988,
+          "notifications": 4,
+          "toolCalls": 1,
+          "failed": false,
+          "launch": 6,
+          "processWallMs": 72.8249169999981
+        },
+        {
+          "prepareMs": 0.22954199999999503,
+          "turnMs": 0.2902079999999998,
+          "stopMs": 0.12575000000000358,
+          "closeMs": 0.12575000000000358,
+          "totalMs": 0.6961660000000052,
+          "notifications": 4,
+          "toolCalls": 1,
+          "failed": false,
+          "launch": 7,
+          "processWallMs": 71.83391699999993
+        },
+        {
+          "prepareMs": 0.3253750000000011,
+          "turnMs": 0.3343750000000014,
+          "stopMs": 0.14050000000000296,
+          "closeMs": 0.14050000000000296,
+          "totalMs": 0.8145000000000024,
+          "notifications": 4,
+          "toolCalls": 1,
+          "failed": false,
+          "launch": 8,
+          "processWallMs": 71.6505419999994
+        },
+        {
+          "prepareMs": 0.22162500000000307,
+          "turnMs": 0.250667,
+          "stopMs": 0.13245799999999974,
+          "closeMs": 0.13245799999999974,
+          "totalMs": 0.620750000000001,
+          "notifications": 4,
+          "toolCalls": 1,
+          "failed": false,
+          "launch": 9,
+          "processWallMs": 72.70124999999825
+        },
+        {
+          "prepareMs": 0.2655420000000035,
+          "turnMs": 0.2753750000000039,
+          "stopMs": 0.14970800000000395,
+          "closeMs": 0.14970800000000395,
+          "totalMs": 0.7063330000000008,
+          "notifications": 4,
+          "toolCalls": 1,
+          "failed": false,
+          "launch": 10,
+          "processWallMs": 70.94208299999809
+        }
+      ]
+    },
+    {
+      "adapter": "kandev-acp-mock",
+      "scope": "Kandev mock-agent ACP loop only",
+      "stopSemantics": "ACP session/close request-response round trip",
+      "workload": "edit",
+      "mode": "warm",
+      "iterations": 30,
+      "processLaunches": 1,
+      "processCount": 2,
+      "peakRssBytes": 67829760,
+      "runtimeStateBytes": 0,
+      "processWallMs": 155.03658300000097,
+      "stages": {
+        "prepare": {
+          "p50Ms": 0.14479199999999537,
+          "p95Ms": 0.3064999999999998,
+          "minMs": 0.10691599999999823,
+          "maxMs": 0.3170420000000007,
+          "meanMs": 0.1628473333333318
+        },
+        "turn": {
+          "p50Ms": 0.15662500000000534,
+          "p95Ms": 0.5897499999999951,
+          "minMs": 0.1280840000000012,
+          "maxMs": 1.0525409999999908,
+          "meanMs": 0.240249866666669
+        },
+        "stop": {
+          "p50Ms": 0.07075000000000387,
+          "p95Ms": 0.3312090000000012,
+          "minMs": 0.0489159999999913,
+          "maxMs": 0.3759160000000037,
+          "meanMs": 0.1146027333333348
+        },
+        "total": {
+          "p50Ms": 0.38683399999999324,
+          "p95Ms": 1.144999999999996,
+          "minMs": 0.3025829999999985,
+          "maxMs": 1.3559999999999945,
+          "meanMs": 0.5265110999999995
+        }
+      },
+      "stderrLines": 0,
+      "samples": [
+        {
+          "prepareMs": 0.2468329999999952,
+          "turnMs": 0.31945799999999736,
+          "stopMs": 0.1338750000000033,
+          "closeMs": 0.1338750000000033,
+          "totalMs": 0.7135000000000034,
+          "notifications": 4,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 1
+        },
+        {
+          "prepareMs": 0.22800000000000153,
+          "turnMs": 0.24279200000000145,
+          "stopMs": 0.09825000000000017,
+          "closeMs": 0.09825000000000017,
+          "totalMs": 0.5792920000000024,
+          "notifications": 4,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 2
+        },
+        {
+          "prepareMs": 0.17629199999999656,
+          "turnMs": 0.3229159999999993,
+          "stopMs": 0.09633300000000133,
+          "closeMs": 0.09633300000000133,
+          "totalMs": 0.6027910000000034,
+          "notifications": 4,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 3
+        },
+        {
+          "prepareMs": 0.1367919999999998,
+          "turnMs": 0.5094580000000022,
+          "stopMs": 0.2411249999999967,
+          "closeMs": 0.2411249999999967,
+          "totalMs": 0.8958749999999966,
+          "notifications": 4,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 4
+        },
+        {
+          "prepareMs": 0.20224999999999227,
+          "turnMs": 0.14870799999999917,
+          "stopMs": 0.08258299999999963,
+          "closeMs": 0.08258299999999963,
+          "totalMs": 0.4470840000000038,
+          "notifications": 4,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 5
+        },
+        {
+          "prepareMs": 0.14791699999999253,
+          "turnMs": 0.15662500000000534,
+          "stopMs": 0.05545800000000156,
+          "closeMs": 0.05545800000000156,
+          "totalMs": 0.36641599999998675,
+          "notifications": 4,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 6
+        },
+        {
+          "prepareMs": 0.1421670000000006,
+          "turnMs": 0.14133300000000304,
+          "stopMs": 0.06429199999999469,
+          "closeMs": 0.06429199999999469,
+          "totalMs": 0.35395800000000577,
+          "notifications": 4,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 7
+        },
+        {
+          "prepareMs": 0.11320900000001188,
+          "turnMs": 0.1388340000000028,
+          "stopMs": 0.06266700000000469,
+          "closeMs": 0.06266700000000469,
+          "totalMs": 0.327959000000007,
+          "notifications": 4,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 8
+        },
+        {
+          "prepareMs": 0.1546249999999958,
+          "turnMs": 0.14195800000000247,
+          "stopMs": 0.06987500000001035,
+          "closeMs": 0.06987500000001035,
+          "totalMs": 0.3725419999999957,
+          "notifications": 4,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 9
+        },
+        {
+          "prepareMs": 0.1339579999999927,
+          "turnMs": 0.19087499999999125,
+          "stopMs": 0.3312090000000012,
+          "closeMs": 0.3312090000000012,
+          "totalMs": 0.6899590000000018,
+          "notifications": 4,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 10
+        },
+        {
+          "prepareMs": 0.20808300000000202,
+          "turnMs": 0.18037499999999795,
+          "stopMs": 0.07820900000000108,
+          "closeMs": 0.07820900000000108,
+          "totalMs": 0.4726659999999896,
+          "notifications": 4,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 11
+        },
+        {
+          "prepareMs": 0.14279200000000003,
+          "turnMs": 0.16454099999999983,
+          "stopMs": 0.08233300000000554,
+          "closeMs": 0.08233300000000554,
+          "totalMs": 0.394874999999999,
+          "notifications": 4,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 12
+        },
+        {
+          "prepareMs": 0.13150000000000261,
+          "turnMs": 0.13804199999999867,
+          "stopMs": 0.06295900000000643,
+          "closeMs": 0.06295900000000643,
+          "totalMs": 0.3360410000000087,
+          "notifications": 4,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 13
+        },
+        {
+          "prepareMs": 0.14479199999999537,
+          "turnMs": 1.0525409999999908,
+          "stopMs": 0.15420799999999701,
+          "closeMs": 0.15420799999999701,
+          "totalMs": 1.3559999999999945,
+          "notifications": 4,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 14
+        },
+        {
+          "prepareMs": 0.1398749999999893,
+          "turnMs": 0.1587909999999937,
+          "stopMs": 0.0489159999999913,
+          "closeMs": 0.0489159999999913,
+          "totalMs": 0.3531669999999991,
+          "notifications": 4,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 15
+        },
+        {
+          "prepareMs": 0.3064999999999998,
+          "turnMs": 0.5067500000000109,
+          "stopMs": 0.18816699999999287,
+          "closeMs": 0.18816699999999287,
+          "totalMs": 1.0461250000000035,
+          "notifications": 4,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 16
+        },
+        {
+          "prepareMs": 0.17433299999999008,
+          "turnMs": 0.156833000000006,
+          "stopMs": 0.07974999999999,
+          "closeMs": 0.07974999999999,
+          "totalMs": 0.41687499999999034,
+          "notifications": 4,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 17
+        },
+        {
+          "prepareMs": 0.10891700000000526,
+          "turnMs": 0.13212500000000205,
+          "stopMs": 0.2814170000000047,
+          "closeMs": 0.2814170000000047,
+          "totalMs": 0.5269169999999974,
+          "notifications": 4,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 18
+        },
+        {
+          "prepareMs": 0.1453340000000054,
+          "turnMs": 0.14408300000000906,
+          "stopMs": 0.06408300000001077,
+          "closeMs": 0.06408300000001077,
+          "totalMs": 0.3582499999999982,
+          "notifications": 4,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 19
+        },
+        {
+          "prepareMs": 0.1494169999999997,
+          "turnMs": 0.15395800000000293,
+          "stopMs": 0.06183299999999292,
+          "closeMs": 0.06183299999999292,
+          "totalMs": 0.36933299999999747,
+          "notifications": 4,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 20
+        },
+        {
+          "prepareMs": 0.3170420000000007,
+          "turnMs": 0.5897499999999951,
+          "stopMs": 0.22566600000000392,
+          "closeMs": 0.22566600000000392,
+          "totalMs": 1.144999999999996,
+          "notifications": 4,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 21
+        },
+        {
+          "prepareMs": 0.17874999999999375,
+          "turnMs": 0.1841670000000022,
+          "stopMs": 0.0647080000000102,
+          "closeMs": 0.0647080000000102,
+          "totalMs": 0.433290999999997,
+          "notifications": 4,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 22
+        },
+        {
+          "prepareMs": 0.12358400000000813,
+          "turnMs": 0.15116700000000094,
+          "stopMs": 0.0577080000000052,
+          "closeMs": 0.0577080000000052,
+          "totalMs": 0.3379159999999928,
+          "notifications": 4,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 23
+        },
+        {
+          "prepareMs": 0.10691599999999823,
+          "turnMs": 0.15387499999999932,
+          "stopMs": 0.054500000000004434,
+          "closeMs": 0.054500000000004434,
+          "totalMs": 0.3197500000000133,
+          "notifications": 4,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 24
+        },
+        {
+          "prepareMs": 0.11299999999999955,
+          "turnMs": 0.1280840000000012,
+          "stopMs": 0.057749999999998636,
+          "closeMs": 0.057749999999998636,
+          "totalMs": 0.3025829999999985,
+          "notifications": 4,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 25
+        },
+        {
+          "prepareMs": 0.13345800000000452,
+          "turnMs": 0.12954100000000324,
+          "stopMs": 0.0640420000000006,
+          "closeMs": 0.0640420000000006,
+          "totalMs": 0.3317090000000036,
+          "notifications": 4,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 26
+        },
+        {
+          "prepareMs": 0.1822920000000039,
+          "turnMs": 0.32508300000000645,
+          "stopMs": 0.3759160000000037,
+          "closeMs": 0.3759160000000037,
+          "totalMs": 0.8894999999999982,
+          "notifications": 4,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 27
+        },
+        {
+          "prepareMs": 0.16704199999998082,
+          "turnMs": 0.144375000000025,
+          "stopMs": 0.07075000000000387,
+          "closeMs": 0.07075000000000387,
+          "totalMs": 0.38683399999999324,
+          "notifications": 4,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 28
+        },
+        {
+          "prepareMs": 0.12258299999999167,
+          "turnMs": 0.13654100000002245,
+          "stopMs": 0.058166999999997415,
+          "closeMs": 0.058166999999997415,
+          "totalMs": 0.3223340000000121,
+          "notifications": 4,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 29
+        },
+        {
+          "prepareMs": 0.10716700000000401,
+          "turnMs": 0.16391699999999787,
+          "stopMs": 0.07133300000000986,
+          "closeMs": 0.07133300000000986,
+          "totalMs": 0.3467909999999961,
+          "notifications": 4,
+          "toolCalls": 1,
+          "failed": false,
+          "session": 30
+        }
+      ]
+    },
+    {
+      "adapter": "kandev-acp-mock",
+      "scope": "Kandev mock-agent ACP loop only",
+      "stopSemantics": "ACP session/close request-response round trip",
+      "workload": "fault",
+      "mode": "fault-injection",
+      "iterations": 5,
+      "processLaunches": 1,
+      "processCount": 2,
+      "peakRssBytes": 63307776,
+      "runtimeStateBytes": 0,
+      "processWallMs": 85.90537499999846,
+      "stages": {
+        "prepare": {
+          "p50Ms": 0.22829200000000327,
+          "p95Ms": 0.4003329999999963,
+          "minMs": 0.12283299999999997,
+          "maxMs": 0.4003329999999963,
+          "meanMs": 0.2420748000000003
+        },
+        "turn": {
+          "p50Ms": 0.4599580000000003,
+          "p95Ms": 0.49029100000000625,
+          "minMs": 0.27600000000000335,
+          "maxMs": 0.49029100000000625,
+          "meanMs": 0.4092750000000024
+        },
+        "stop": {
+          "p50Ms": 0.11145800000000605,
+          "p95Ms": 0.1615409999999997,
+          "minMs": 0.09029199999999094,
+          "maxMs": 0.1615409999999997,
+          "meanMs": 0.11759959999999978
+        },
+        "total": {
+          "p50Ms": 0.8578749999999999,
+          "p95Ms": 0.9416670000000025,
+          "minMs": 0.5236670000000032,
+          "maxMs": 0.9416670000000025,
+          "meanMs": 0.7763750000000016
+        }
+      },
+      "stderrLines": 0,
+      "samples": [
+        {
+          "prepareMs": 0.22829200000000327,
+          "turnMs": 0.4786670000000015,
+          "stopMs": 0.1615409999999997,
+          "closeMs": 0.1615409999999997,
+          "totalMs": 0.8811249999999973,
+          "notifications": 1,
+          "toolCalls": 0,
+          "failed": true,
+          "session": 1
+        },
+        {
+          "prepareMs": 0.3084580000000017,
+          "turnMs": 0.49029100000000625,
+          "stopMs": 0.132165999999998,
+          "closeMs": 0.132165999999998,
+          "totalMs": 0.9416670000000025,
+          "notifications": 1,
+          "toolCalls": 0,
+          "failed": true,
+          "session": 2
+        },
+        {
+          "prepareMs": 0.4003329999999963,
+          "turnMs": 0.3414590000000004,
+          "stopMs": 0.11145800000000605,
+          "closeMs": 0.11145800000000605,
+          "totalMs": 0.8578749999999999,
+          "notifications": 1,
+          "toolCalls": 0,
+          "failed": true,
+          "session": 3
+        },
+        {
+          "prepareMs": 0.15045800000000042,
+          "turnMs": 0.27600000000000335,
+          "stopMs": 0.0925410000000042,
+          "closeMs": 0.0925410000000042,
+          "totalMs": 0.5236670000000032,
+          "notifications": 1,
+          "toolCalls": 0,
+          "failed": true,
+          "session": 4
+        },
+        {
+          "prepareMs": 0.12283299999999997,
+          "turnMs": 0.4599580000000003,
+          "stopMs": 0.09029199999999094,
+          "closeMs": 0.09029199999999094,
+          "totalMs": 0.6775410000000051,
+          "notifications": 1,
+          "toolCalls": 0,
+          "failed": true,
+          "session": 5
+        }
+      ]
+    }
+  ]
+}

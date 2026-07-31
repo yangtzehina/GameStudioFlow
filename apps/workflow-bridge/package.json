@@ -10,6 +10,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "dev": "tsx watch src/index.ts",
+    "local-agent:slice": "node --import tsx src/cli/local-agent-slice.ts",
+    "local-agent:slice:prod": "node dist/cli/local-agent-slice.js",
     "m1:slice": "node --import tsx src/cli/m1-slice.ts",
     "m1:slice:prod": "node dist/cli/m1-slice.js",
     "start": "node dist/index.js",
@@ -17,8 +19,10 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@gamestudioflow/agent-runtime": "^0.1.0",
     "@gamestudioflow/context-kernel": "^0.1.0",
     "@gamestudioflow/kandev-adapter": "^0.1.0",
+    "@gamestudioflow/local-agent-runtime": "^0.1.0",
     "@gamestudioflow/protocol": "^0.1.0"
   }
 }

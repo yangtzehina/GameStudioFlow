@@ -22,6 +22,16 @@ interface ReadinessResponse {
     readonly contextKernel?: "ok" | "error";
     readonly kandev?: "ok" | "error";
     readonly kandevAgentStatus?: string;
+    readonly mattermost?: "ok" | "error";
+  }>;
+}
+
+export interface WorkflowBridgeHandlers {
+  readonly mattermostAction?: (
+    body: unknown,
+  ) => Promise<{
+    readonly statusCode: number;
+    readonly body: Readonly<Record<string, unknown>>;
   }>;
 }
 
@@ -31,12 +41,16 @@ export interface WorkflowBridgeProbes {
     readonly ok: boolean;
     readonly agentStatus: string;
   }>;
+  readonly mattermost?: () => Promise<boolean>;
 }
 
 function writeJson(
   response: ServerResponse,
   statusCode: number,
-  body: HealthResponse | ReadinessResponse | { readonly error: string },
+  body:
+    | HealthResponse
+    | ReadinessResponse
+    | Readonly<Record<string, unknown>>,
 ): void {
   const payload = JSON.stringify(body);
 
@@ -49,12 +63,47 @@ function writeJson(
   response.end(payload);
 }
 
+async function readJsonBody(request: IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  let length = 0;
+  for await (const chunk of request) {
+    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    length += bytes.length;
+    if (length > 32_768) {
+      throw new Error("request_too_large");
+    }
+    chunks.push(bytes);
+  }
+  if (length === 0) throw new Error("empty_request_body");
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    throw new Error("invalid_json");
+  }
+}
+
 async function route(
   request: IncomingMessage,
   response: ServerResponse,
   probes: WorkflowBridgeProbes,
+  handlers: WorkflowBridgeHandlers,
 ): Promise<void> {
   const pathname = new URL(request.url ?? "/", "http://workflow-bridge").pathname;
+
+  if (request.method === "POST" && pathname === "/mattermost/actions") {
+    if (handlers.mattermostAction === undefined) {
+      writeJson(response, 404, { error: "not_found" });
+      return;
+    }
+    try {
+      const result = await handlers.mattermostAction(await readJsonBody(request));
+      writeJson(response, result.statusCode, result.body);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "invalid_request";
+      writeJson(response, 400, { error: message });
+    }
+    return;
+  }
 
   if (request.method !== "GET") {
     response.setHeader("allow", "GET");
@@ -76,6 +125,7 @@ async function route(
       contextKernel?: "ok" | "error";
       kandev?: "ok" | "error";
       kandevAgentStatus?: string;
+      mattermost?: "ok" | "error";
     } = {
       configuration: "ok",
     };
@@ -97,6 +147,16 @@ async function route(
         ready = false;
       }
     }
+    if (probes.mattermost !== undefined) {
+      try {
+        const healthy = await probes.mattermost();
+        checks.mattermost = healthy ? "ok" : "error";
+        ready &&= healthy;
+      } catch {
+        checks.mattermost = "error";
+        ready = false;
+      }
+    }
     writeJson(response, ready ? 200 : 503, {
       service: SERVICE_NAME,
       status: ready ? "ready" : "not_ready",
@@ -111,9 +171,10 @@ async function route(
 export function createWorkflowBridgeServer(
   _config: WorkflowBridgeConfig,
   probes: WorkflowBridgeProbes = {},
+  handlers: WorkflowBridgeHandlers = {},
 ): Server {
   return createServer((request, response) => {
-    void route(request, response, probes).catch(() => {
+    void route(request, response, probes, handlers).catch(() => {
       if (!response.headersSent) {
         writeJson(response, 500, { error: "internal_error" });
         return;
