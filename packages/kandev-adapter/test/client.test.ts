@@ -8,6 +8,7 @@ import {
   KandevClient,
   KandevCompatibilityError,
   KandevConnectionClosedError,
+  type KandevConnectionStateEvent,
   KandevProtocolError,
   KandevTimeoutError,
   type KandevWebSocketCloseEvent,
@@ -24,6 +25,7 @@ class FakeWebSocket implements KandevWebSocketLike {
   onerror: ((event: unknown) => void) | null = null;
   onclose: ((event: KandevWebSocketCloseEvent) => void) | null = null;
   readonly sent: string[] = [];
+  readonly closes: Array<{ readonly code: number; readonly reason: string }> = [];
 
   open(): void {
     this.readyState = 1;
@@ -42,7 +44,11 @@ class FakeWebSocket implements KandevWebSocketLike {
   }
 
   close(code = 1000, reason = ""): void {
+    if (code === 1011) {
+      throw new DOMException("invalid code", "InvalidAccessError");
+    }
     if (this.readyState === 3) return;
+    this.closes.push({ code, reason });
     this.readyState = 3;
     this.onclose?.({ code, reason, wasClean: code === 1000 });
   }
@@ -576,6 +582,55 @@ test("request timeout and socket close reject pending work", async () => {
   closed.socket.close(1006, "network dropped");
   await assert.rejects(pending, KandevConnectionClosedError);
   closed.client.close();
+});
+
+test("reports connection lifecycle and permits a fresh socket after disconnect", async () => {
+  const sockets: FakeWebSocket[] = [];
+  const client = new KandevClient({
+    baseUrl: "https://kandev.internal:38429",
+    requestTimeoutMs: 1_000,
+    connectTimeoutMs: 1_000,
+    fetch: async () => new Response("{}", { status: 200 }),
+    webSocketFactory: () => {
+      const socket = new FakeWebSocket();
+      sockets.push(socket);
+      return socket;
+    },
+  });
+  const events: KandevConnectionStateEvent[] = [];
+  const unsubscribe = client.onConnectionState((event) => events.push(event));
+
+  const first = client.connect();
+  sockets[0]?.open();
+  await first;
+  sockets[0]?.close(1006, "network dropped");
+
+  const second = client.connect();
+  sockets[1]?.open();
+  await second;
+  client.close("test complete");
+
+  assert.deepEqual(events, [
+    { state: "connecting" },
+    { state: "connected" },
+    { state: "disconnected", reason: "network dropped", code: 1006 },
+    { state: "connecting" },
+    { state: "connected" },
+    { state: "closed", reason: "test complete" },
+  ]);
+  unsubscribe();
+});
+
+test("an established WebSocket error closes with a legal application code", async () => {
+  const { client, socket } = makeSocketClient();
+  const connecting = client.connect();
+  socket.open();
+  await connecting;
+
+  socket.onerror?.({});
+
+  assert.deepEqual(socket.closes, [{ code: 4000, reason: "websocket error" }]);
+  client.close();
 });
 
 test("mismatched and malformed WS responses fail closed", async () => {

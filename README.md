@@ -47,6 +47,7 @@ apps/
   workflow-bridge/                 可部署的编排服务
     src/
       application/agent-runs/      Runtime 中立契约与共享 CAS/Git/workspace 规则
+      application/conversations/   频道索引、Attention policy 与冻结会话快照
       features/mattermost/         Mattermost ingress、命令、回帖与持久化
       integrations/kandev/         Kandev 执行策略、封存、恢复与 readiness
       integrations/local-agent/    严格本地 Runtime 实验接入
@@ -84,7 +85,7 @@ Mattermost 和 Kandev 是独立部署的外部服务。本项目不会复制、v
 5. 修改 Context，验证旧 Run 无法 Promotion。
 6. 对当前候选执行人工审批与原子 Promotion。
 
-Private Preview 当前由 Mattermost 源 post/thread 直接冻结 Run/Context 并保存绑定；
+Private Preview 当前由 Mattermost Conversation Snapshot 冻结 Run/Context 并保存绑定；
 独立 Topic ↔ Proposal 策划版本流仍是后续能力，不能从上述目标流程推断为已经实现。
 
 M0 的 Context Kernel 已完成首个可运行版本。M1 已实现 Kandev Adapter、执行投影、
@@ -99,13 +100,68 @@ Codex Seatbelt sandbox 和 Docker Desktop Bridge 完成真实代码修改，并�
 
 Raft 的 Agent 成员模型、消息唤醒/读取、Runtime Driver 与记忆分层研究见
 [Raft Agent 原生协作架构深度解析](docs/evidence/raft-agent-architecture-analysis.html)；
-该页面是第三方设计参考，不是本项目的运行依赖。
+该页面来自对官方发布包的静态审计，不是原始 TypeScript 源码审阅，也不是本项目的
+运行依赖。GameStudioFlow 从中吸收的 Channel-aware 设计与安全取舍见
+[Conversation Agent 架构](docs/conversation-agent-architecture.md)。
 
 仓库另含一个不接真实模型、不接 Mattermost 的 CodeAlta 式自研 Runtime P0。
 它已经验证 Runtime 中立契约、受限工具、可恢复 journal 和严格 Candidate 封存，
 用于判断长期自研成本，不替换当前 Kandev/Codex 默认链路。实现与 Pi、Kandev ACP
 夹具的冻结对照见[决策报告](docs/evidence/agent-runtime-spike.md)和
 [浏览器架构图](docs/evidence/agent-runtime-spike.html)。
+
+## Channel-aware Agent
+
+Mattermost Agent 的频道可见性、消息投递、唤醒和模型上下文是四个独立阶段：
+
+```text
+allowed channel messages
+        → metadata-only index
+        → mention / 24h thread lease
+        → immutable conversation snapshot
+        → frozen Context + Kandev Run
+```
+
+普通消息只更新按 Agent 隔离的 metadata index，不直接调用模型；该索引只保存 ID、修订、
+游标和正文 digest，不保存环境消息正文。编码 Agent 被授权 mention 或租约内 Thread 回复
+唤醒时，Bridge 才使用该 Bot 的频道成员权限拉取有限历史，把正文冻结为内容寻址
+Snapshot，并将其摘要绑定到 Run。新 Channel-aware Run 的 Bridge SQLite 行不再保存触发
+`title`/`instruction`；升级前的 legacy 行原样保留，Bridge 的 Agent response/outbox 和
+Kandev Task/Session 中的冻结 Prompt 仍会形成独立持久副本。因此不能把“metadata-only”
+理解为系统全局不留正文。
+Mattermost Token 不会进入 Snapshot、Kandev、日志或 Context。
+
+Bridge 会在启动和 readiness 探测时验证 Bot membership 与 allowlist。增量 REST `since`
+达到不可分页的 1000 条上限时，返回内容只按历史元数据隔离索引，不唤醒 Agent、不推进
+cursor，且 `/readyz` 返回 503。WebSocket `seq` 缺口或断线会形成 sticky continuity gap；
+Bridge 分开检查事件的 received 与 durable-applied 序列，解析或 handler 失败也会 sticky
+degrade；普通重连不会自动恢复 ready，因为 REST 无法证明断线期间旧 Post 的编辑或删除
+没有遗漏。正文 revision 使用 `edit_at`/`delete_at`，回复计数等 bookkeeping 导致的
+`update_at` 变化不会单独使 Candidate stale。运行期间的每个 wake 都保存精确 durable
+offer；当前 Run 结束后，连续有效 offers 按序合并为下一个 Snapshot 的 mandatory
+`requests`，cutoff 取覆盖全部请求的最大 `(create_at, post_id)`，Prompt 保持 offer 顺序。
+只有接收回帖成功后才精确 commit-through 最后一个 offer，较新的消息失败时不会跳过更早
+的有效 wake。Run binding 的 `conversation_consumed_through_sequence` 另行记录已绑定/模型
+已消费水位，Thread drain 用它过滤重复执行；它不能代替只有 Mattermost 远端 Post ID
+确认后才推进的 Conversation committed cursor。
+
+编码 Agent 继续使用现有 Kandev/Codex 单 Turn、隔离 worktree 和 Candidate Gate。
+总结 Agent 已实现无凭据且固定关闭的 Bot descriptor/config、严格
+`@summary summarize` channel/thread scope parser、默认每日 18:00
+`Asia/Singapore` 的确定性 next-run 计算、cursor/分段原语和不持有 timer、WebSocket 或
+Runtime 的 disabled scheduler。它没有 Summary Token、WebSocket、真实定时任务、
+Thread-close wake 或模型调用，状态保持 `disabled_pending_hard_read_only`：固定 Kandev
+尚不能在 Prompt 前以 fail-closed
+方式证明 hard read-only、无 MCP、无工具写入，因此不能把手动或无人值守摘要描述为可用。
+编码 Snapshot 在 capture 时登记 90 天，并在 Run 进入终态时续期。已登记的新 namespaced
+Conversation CAS 按对应 7/90 天 class 清理；旧 root fallback 只读兼容，缺少 reference proof
+时 GC 仅 deferred 该对象并保留可能与 Candidate 共享的 blob/live registry，不阻塞同批
+其他 namespaced 对象删除。删除失败会在 SQLite 持久化失败次数、最近尝试和下次尝试时间，
+按 2 小时指数退避至 24 小时上限；未到重试时间的隔离项在默认 100 条批次截断前即被排除，
+重启后也不会反复占满批次。详细数据模型、24 小时 Thread 参与租约、Snapshot 边界、
+保留策略和启用门槛见
+[Conversation Agent 架构](docs/conversation-agent-architecture.md)，可视化总览见
+[Mattermost × Kandev 架构图](docs/mattermost-kandev-architecture.html)。
 
 ## 开发
 
@@ -141,9 +197,11 @@ Git metadata 读取 raw-byte 状态与补丁，安全检查真实 index conflict
 认证审批和回复 outbox 已进入 M2 最小闭环；可信 CI Evidence ingress 仍属于后续
 里程碑，因此当前 Promotion 的预期结果是 `HOLD`。
 
-Mattermost 中，以 `@gamestudioflow-agent` 开头的非空自由文本会立即启动一个仓库绑定、
-沙箱受限的 Kandev/Codex Agent Turn，不再创建 Draft 或等待按钮确认。Bridge 不预判
-它是问答还是编码：Codex 可以直接给出最终文本，或在隔离 worktree 中执行任务；只有
+Mattermost 中，授权用户在消息任意位置 mention 编码 Bot，都会立即启动一个仓库绑定、
+沙箱受限的 Kandev/Codex Agent Turn，不再创建 Draft 或等待按钮确认。显式 mention
+会为所在 Thread 建立 24 小时参与租约；租约内授权用户的后续 Thread 回复无需再次
+mention。Bridge 不预判它是问答还是编码：Codex 可以直接给出最终文本，或在隔离
+worktree 中执行任务；只有
 经权威 Session/turn/message 与 Git 检查确认存在非空修改时，结果才进入现有
 Candidate Gate。纯文本结果直接回到原 Thread，不生成 Candidate。确定性
 `run/status/cancel/candidate/approve/promote` 命令保持不变，其中显式 `run` 继续采用
@@ -173,7 +231,38 @@ Git inspection from repository-controlled helpers. An Apple Silicon Mac has
 completed code-changing slices with native Codex Seatbelt and byte-verified
 Candidates; Linux `workspace-write` is now a portability target, not a cloud or
 deployment prerequisite. Mattermost authenticated Approval and reply outbox are
-part of the M2 minimum loop. The remaining production boundaries include
+part of the M2 minimum loop. The channel-aware increment separates visibility,
+delivery, wake-up policy, and frozen model context: ordinary channel messages
+only update an ambient-body-free metadata index, while an authorized mention or
+active thread lease creates an immutable, content-addressed conversation
+snapshot. Trigger instructions, replies, and Kandev prompts remain separately
+persisted only in declared boundaries: new channel-aware Bridge run rows omit
+trigger title/instruction, legacy rows remain unchanged, and agent responses,
+outbox messages, and the frozen Kandev Task/Session prompt can remain.
+Bot membership is checked explicitly. Received and durably applied WebSocket
+sequences are tracked separately; gaps, disconnects, parse failures, handler
+failures, or the non-pageable 1000-row REST limit make conversation readiness
+fail closed. Content freshness uses `edit_at`/`delete_at`, not reply bookkeeping
+changes to `update_at`, and exact durable wake offers prevent a later failure from
+skipping an earlier valid wake. Consecutive valid offers are frozen as mandatory,
+ordered snapshot requests under the maximum `(create_at, post_id)` cutoff; the
+prompt keeps that order and a successful acknowledgement commits through the last
+exact offer. A run binding separately records the highest model-consumed offer;
+thread draining uses it to avoid re-execution, but only a confirmed remote post
+advances the Conversation committed cursor. The Summary descriptor, strict scope parser, deterministic
+next-run calculation, and no-I/O disabled scheduler exist, but there is no
+Summary WebSocket, timer, thread-close wake, publishing path, or model invocation. The runtime
+remains disabled until hard read-only, no-MCP execution can be proven before
+prompting. Coding snapshots are registered for 90 days at capture and renewed
+when their run reaches a terminal state. Registered namespaced Conversation blobs follow
+their 7/90-day retention class; legacy root fallbacks remain read-only and are
+preserved with a live registry when no reference proof excludes Candidate sharing,
+without blocking other expired namespaced objects in the same sweep. Deletion
+failures persist their count, last attempt, and next attempt in SQLite, with
+exponential retry from two hours up to a 24-hour cap. Quarantined entries that are
+not yet due are excluded before the default 100-row batch limit, including after a
+restart.
+The remaining production boundaries include
 trusted CI provenance, restricted Kandev Task MCP capability, irreversible
 teardown, runtime attestation, and multi-instance ownership leases.
 

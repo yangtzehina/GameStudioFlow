@@ -9,10 +9,30 @@ import { sha256Digest } from "@gamestudioflow/protocol";
 
 import { SqliteMattermostRunStore } from "../src/features/mattermost/durable-run-store.ts";
 import { MattermostIntegrationStore } from "../src/features/mattermost/store.ts";
+import type { FrozenConversationContext } from "../src/application/agent-runs/contracts.ts";
 
 function databaseFile(): { readonly directory: string; readonly file: string } {
   const directory = mkdtempSync(path.join(tmpdir(), "gsf-mattermost-store-"));
   return { directory, file: path.join(directory, "bridge.sqlite") };
+}
+
+function frozenConversation(label = "conversation-v1"): FrozenConversationContext {
+  const digest = sha256Digest(label);
+  return {
+    artifact: {
+      kind: "conversation/transcript+json",
+      uri: `cas://sha256/${digest.slice("sha256:".length)}`,
+      digest,
+    },
+    agentId: "coding",
+    provider: "mattermost",
+    channelId: "channel-1",
+    threadId: "thread-1",
+    triggerPostId: "post-1",
+    actorUserId: "user-1",
+    cutoff: "cursor:100",
+    policyVersion: "conversation-policy-v1",
+  };
 }
 
 test("transport store persists inbox dedupe, drafts, bindings and outbox", () => {
@@ -51,7 +71,8 @@ test("transport store persists inbox dedupe, drafts, bindings and outbox", () =>
       /already confirmed/,
     );
 
-    const binding = store.bindRun({
+    const bindingInput = {
+      agentId: "coding-agent",
       runId: "run-1",
       idempotencyKey: "post:post-1",
       sourcePostId: "post-1",
@@ -60,9 +81,27 @@ test("transport store persists inbox dedupe, drafts, bindings and outbox", () =>
       rootPostId: "post-1",
       repositoryAlias: "combat",
       proposalId: "proposal-1",
-      state: "queued",
-    });
+      conversationDigest: sha256Digest("conversation-v1"),
+      conversationCutoff: "cursor:100",
+      conversationPolicyVersion: "conversation-policy-v1",
+      conversationConsumedThroughSequence: 7,
+      state: "queued" as const,
+    };
+    const binding = store.bindRun(bindingInput);
     assert.equal(binding.state, "queued");
+    assert.equal(binding.agentId, "coding-agent");
+    assert.equal(binding.conversationDigest, sha256Digest("conversation-v1"));
+    assert.equal(binding.conversationCutoff, "cursor:100");
+    assert.equal(binding.conversationPolicyVersion, "conversation-policy-v1");
+    assert.equal(binding.conversationConsumedThroughSequence, 7);
+    assert.equal(store.bindRun(bindingInput).runId, "run-1");
+    assert.throws(
+      () => store.bindRun({
+        ...bindingInput,
+        conversationConsumedThroughSequence: 8,
+      }),
+      /disagrees on consumed Conversation offer/,
+    );
     assert.equal(store.updateBinding("run-1", "launching").state, "launching");
     assert.equal(store.updateBinding("run-1", "running").state, "running");
     assert.equal(
@@ -97,17 +136,272 @@ test("transport store persists inbox dedupe, drafts, bindings and outbox", () =>
     );
 
     const outbox = store.enqueueOutbox({
+      agentId: "coding-agent",
       idempotencyKey: "reply:post-1:run",
       channelId: "channel-1",
       rootPostId: "post-1",
       message: "queued",
       props: { kind: "run" },
+      cursorCommit: {
+        consumerId: "coding:thread:post-1",
+        provider: "mattermost",
+        channelId: "channel-1",
+        sequence: 7,
+      },
     });
+    assert.equal(outbox.agentId, "coding-agent");
+    assert.deepEqual(outbox.props, {
+      kind: "run",
+      gamestudioflow_agent_id: "coding-agent",
+      gamestudioflow_idempotency_key: "reply:post-1:run",
+    });
+    assert.deepEqual(outbox.cursorCommit, {
+      consumerId: "coding:thread:post-1",
+      provider: "mattermost",
+      channelId: "channel-1",
+      sequence: 7,
+    });
+    const replayedOutbox = store.enqueueOutbox({
+      agentId: "coding-agent",
+      idempotencyKey: "reply:post-1:run",
+      channelId: "channel-1",
+      rootPostId: "post-1",
+      message: "queued",
+      props: { kind: "run" },
+      cursorCommit: {
+        consumerId: "coding:thread:post-1",
+        provider: "mattermost",
+        channelId: "channel-1",
+        sequence: 7,
+      },
+    });
+    assert.equal(replayedOutbox.id, outbox.id);
+    assert.deepEqual(replayedOutbox.props, outbox.props);
     assert.equal(store.pendingOutbox().length, 1);
     store.markOutboxDelivered(outbox.id, "reply-post-1");
     assert.equal(store.pendingOutbox().length, 0);
   } finally {
     store.close();
+    rmSync(database.directory, { force: true, recursive: true });
+  }
+});
+
+test("outbox claims are durable, crash-recoverable, and strictly oldest-first", () => {
+  const database = databaseFile();
+  let clock = Date.parse("2026-07-31T00:00:00.000Z");
+  let firstClaims = 0;
+  let secondClaims = 0;
+  const firstStore = new MattermostIntegrationStore(database.file, {
+    now: () => new Date(clock),
+    outboxClaimId: () => `claim-first-${++firstClaims}`,
+    outboxClaimLeaseMs: 1_000,
+  });
+  const secondStore = new MattermostIntegrationStore(database.file, {
+    now: () => new Date(clock),
+    outboxClaimId: () => `claim-second-${++secondClaims}`,
+    outboxClaimLeaseMs: 1_000,
+  });
+  try {
+    const oldest = firstStore.enqueueOutbox({
+      idempotencyKey: "outbox-oldest",
+      channelId: "channel-1",
+      rootPostId: "thread-1",
+      message: "oldest",
+    });
+    const newer = firstStore.enqueueOutbox({
+      idempotencyKey: "outbox-newer",
+      channelId: "channel-1",
+      rootPostId: "thread-1",
+      message: "newer",
+    });
+
+    const first = firstStore.claimNextOutbox();
+    assert.ok(first);
+    assert.equal(first.item.id, oldest.id);
+    assert.equal(first.reconcileFirst, false);
+    assert.equal(first.item.attempts, 0);
+    assert.equal(secondStore.claimNextOutbox(), undefined);
+    assert.throws(
+      () => secondStore.markOutboxDelivered(oldest.id, "unclaimed-post"),
+      /not pending/,
+    );
+    assert.throws(
+      () => secondStore.markOutboxFailed(oldest.id, "unclaimed failure"),
+      /not pending/,
+    );
+
+    // The first worker disappears without releasing its claim. Only the same
+    // queue head is recoverable after expiry; no worker can skip to `newer`.
+    clock += 1_001;
+    const recovered = secondStore.claimNextOutbox();
+    assert.ok(recovered);
+    assert.equal(recovered.item.id, oldest.id);
+    assert.equal(recovered.reconcileFirst, true);
+    assert.notEqual(recovered.claimId, first.claimId);
+    assert.throws(
+      () => firstStore.completeOutboxClaim(first.claimId, "stale-post"),
+      /Unknown Mattermost outbox claim/,
+    );
+
+    secondStore.failOutboxClaim(recovered.claimId, "uncertain POST result");
+    assert.equal(firstStore.claimNextOutbox(), undefined);
+    clock += 999;
+    assert.equal(firstStore.claimNextOutbox(), undefined);
+    clock += 1;
+
+    const retry = firstStore.claimNextOutbox();
+    assert.ok(retry);
+    assert.equal(retry.item.id, oldest.id);
+    assert.equal(retry.item.attempts, 1);
+    assert.equal(retry.reconcileFirst, true);
+    firstStore.completeOutboxClaim(retry.claimId, "delivered-oldest");
+
+    const next = secondStore.claimNextOutbox();
+    assert.ok(next);
+    assert.equal(next.item.id, newer.id);
+    assert.equal(next.reconcileFirst, false);
+    secondStore.completeOutboxClaim(next.claimId, "delivered-newer");
+    assert.equal(firstStore.claimNextOutbox(), undefined);
+    assert.deepEqual(firstStore.pendingOutbox(), []);
+  } finally {
+    secondStore.close();
+    firstStore.close();
+    rmSync(database.directory, { force: true, recursive: true });
+  }
+});
+
+test("outbox claim migration preserves legacy pending rows", () => {
+  const database = databaseFile();
+  const timestamp = "2026-07-31T00:00:00.000Z";
+  const raw = new DatabaseSync(database.file);
+  try {
+    raw.exec(`
+      CREATE TABLE mattermost_outbox (
+        id TEXT PRIMARY KEY,
+        idempotency_key TEXT NOT NULL UNIQUE,
+        channel_id TEXT NOT NULL,
+        root_post_id TEXT NOT NULL,
+        message TEXT NOT NULL,
+        props_json TEXT,
+        state TEXT NOT NULL CHECK (state IN ('pending', 'delivered')),
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next_attempt_at TEXT NOT NULL,
+        delivered_post_id TEXT,
+        last_error TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+    `);
+    raw.prepare(`
+      INSERT INTO mattermost_outbox (
+        id, idempotency_key, channel_id, root_post_id, message, state,
+        attempts, next_attempt_at, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?)
+    `).run(
+      "legacy-outbox",
+      "legacy-idempotency",
+      "channel-1",
+      "thread-1",
+      "legacy pending reply",
+      timestamp,
+      timestamp,
+      timestamp,
+    );
+  } finally {
+    raw.close();
+  }
+
+  const store = new MattermostIntegrationStore(database.file, {
+    now: () => new Date(timestamp),
+    outboxClaimId: () => "claim-migrated",
+  });
+  try {
+    assert.equal(store.enqueueOutbox({
+      idempotencyKey: "legacy-idempotency",
+      channelId: "channel-1",
+      rootPostId: "thread-1",
+      message: "legacy pending reply",
+    }).id, "legacy-outbox");
+    const claim = store.claimNextOutbox();
+    assert.ok(claim);
+    assert.equal(claim.item.id, "legacy-outbox");
+    assert.equal(claim.item.agentId, "coding");
+    assert.deepEqual(claim.item.props, {
+      gamestudioflow_agent_id: "coding",
+      gamestudioflow_idempotency_key: "legacy-idempotency",
+    });
+    assert.equal(claim.reconcileFirst, false);
+    store.completeOutboxClaim(claim.claimId, "mattermost-post");
+  } finally {
+    store.close();
+  }
+
+  const verified = new DatabaseSync(database.file, { readOnly: true });
+  try {
+    const claimTable = verified.prepare(`
+      SELECT name FROM sqlite_master
+      WHERE type = 'table' AND name = 'mattermost_outbox_claims'
+    `).get() as Record<string, unknown> | undefined;
+    assert.equal(claimTable?.name, "mattermost_outbox_claims");
+    const delivered = verified.prepare(`
+      SELECT state, delivered_post_id FROM mattermost_outbox WHERE id = ?
+    `).get("legacy-outbox") as Record<string, unknown>;
+    assert.equal(delivered.state, "delivered");
+    assert.equal(delivered.delivered_post_id, "mattermost-post");
+    const remainingClaims = verified.prepare(`
+      SELECT COUNT(*) AS count FROM mattermost_outbox_claims
+    `).get() as Record<string, unknown>;
+    assert.equal(Number(remainingClaims.count), 0);
+  } finally {
+    verified.close();
+    rmSync(database.directory, { force: true, recursive: true });
+  }
+});
+
+test("SQLite run store retains frozen conversation after reopen", () => {
+  const database = databaseFile();
+  const conversation = frozenConversation();
+  const createdAt = "2026-07-30T00:00:00.000Z";
+  const deadlineAt = "2026-07-30T00:15:00.000Z";
+  const first = new SqliteMattermostRunStore(database.file);
+  try {
+    first.insert({
+      postId: "post-1",
+      requestDigest: sha256Digest("request-with-conversation"),
+      runId: "run-1",
+      proposalId: "proposal-1",
+      repoAlias: "combat",
+      mode: "implementation",
+      requestSource: "conversation_trigger_v1",
+      phase: "queued",
+      cancelRequested: false,
+      frozenConversation: conversation,
+      conversation: {
+        digest: conversation.artifact.digest,
+        cutoff: conversation.cutoff,
+        policyVersion: conversation.policyVersion,
+      },
+      createdAt,
+      updatedAt: createdAt,
+      deadlineAt,
+    });
+  } finally {
+    first.close();
+  }
+
+  const reopened = new SqliteMattermostRunStore(database.file);
+  try {
+    const restored = reopened.getByRunId("run-1");
+    assert.deepEqual(restored?.frozenConversation, conversation);
+    assert.deepEqual(restored?.conversation, {
+      digest: conversation.artifact.digest,
+      cutoff: conversation.cutoff,
+      policyVersion: conversation.policyVersion,
+    });
+    assert.deepEqual(reopened.getByPostId("post-1"), restored);
+    assert.deepEqual(reopened.listActive(), [restored]);
+  } finally {
+    reopened.close();
     rmSync(database.directory, { force: true, recursive: true });
   }
 });
@@ -124,6 +418,7 @@ test("SQLite run service store applies atomic lifecycle updates", () => {
       proposalId: "proposal-1",
       repoAlias: "combat",
       mode: "implementation",
+      requestSource: "legacy_inline_v1",
       title: "Recoverable test run",
       instruction: "Implement the test change",
       phase: "queued",
@@ -258,6 +553,8 @@ test("SQLite migrations preserve legacy Mattermost rows and add answered outcome
   try {
     const legacy = runStore.getByRunId("legacy-run");
     assert.equal(legacy?.phase, "running");
+    assert.equal(legacy?.requestSource, "legacy_inline_v1");
+    assert.equal(legacy?.title, "Legacy run");
     assert.equal(legacy?.instruction, "Continue the legacy run");
     assert.equal(legacy?.mode, "implementation");
 
@@ -270,6 +567,7 @@ test("SQLite migrations preserve legacy Mattermost rows and add answered outcome
       proposalId: "answer-proposal",
       repoAlias: "combat",
       mode: "agent_request",
+      requestSource: "legacy_inline_v1",
       title: "Answer a question",
       instruction: "Explain the current behavior",
       phase: "answered",
@@ -294,6 +592,7 @@ test("SQLite migrations preserve legacy Mattermost rows and add answered outcome
     const legacy = integrationStore.binding("legacy-run");
     assert.equal(legacy.state, "running");
     assert.equal(legacy.mode, "implementation");
+    assert.equal(legacy.conversationConsumedThroughSequence, undefined);
 
     integrationStore.bindRun({
       runId: "answer-run",

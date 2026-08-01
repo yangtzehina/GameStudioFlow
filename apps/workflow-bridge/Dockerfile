@@ -75,6 +75,9 @@ RUN mkdir -p \
       /var/lib/gamestudioflow-control \
     && chown node:node \
       /var/lib/gamestudioflow \
+      /var/lib/gamestudioflow-control \
+    && chmod 0700 \
+      /var/lib/gamestudioflow \
       /var/lib/gamestudioflow-control
 
 USER node

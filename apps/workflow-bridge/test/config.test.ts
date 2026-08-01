@@ -95,6 +95,7 @@ test("loads an optional fail-closed Mattermost bot configuration", () => {
   });
 
   assert.deepEqual(config.mattermostBot, {
+    agentId: "coding",
     token: "bot-token-secret",
     username: "gamestudioflow-agent",
     actionUrl: new URL("http://workflow-bridge:8787/mattermost/actions"),
@@ -112,7 +113,46 @@ test("loads an optional fail-closed Mattermost bot configuration", () => {
     executorProfileId: "executor-profile-safe",
     runTimeoutMs: 120_000,
     maxConcurrentRuns: 2,
+    initialBackfillDays: 30,
+    initialBackfillMaxPosts: 10_000,
+    participationLeaseMs: 86_400_000,
   });
+  assert.deepEqual(config.mattermostSummary, {
+    enabled: false,
+    status: "disabled_pending_hard_read_only",
+    scheduleHour: 18,
+    timezone: "Asia/Singapore",
+  });
+});
+
+test("keeps the summary runtime safety-gated while validating its schedule", () => {
+  const base = {
+    AGENT_WORKSPACE_ROOT: EXISTING_WORKSPACE_ROOT,
+    BRIDGE_CONTROL_ROOT,
+    DATABASE_PATH: "/tmp/workflow-bridge.sqlite",
+    KANDEV_AGENT_PROFILE_ID: "profile-codex-safe",
+    KANDEV_URL: "http://kandev.internal:8080",
+    MATTERMOST_URL: "https://chat.example.com",
+  };
+  const config = loadConfig({
+    ...base,
+    MATTERMOST_SUMMARY_SCHEDULE_HOUR: "9",
+    MATTERMOST_SUMMARY_TIMEZONE: "UTC",
+  });
+  assert.deepEqual(config.mattermostSummary, {
+    enabled: false,
+    status: "disabled_pending_hard_read_only",
+    scheduleHour: 9,
+    timezone: "UTC",
+  });
+  assert.throws(
+    () => loadConfig({ ...base, MATTERMOST_SUMMARY_ENABLED: "true" }),
+    /cannot be enabled until Kandev provides/,
+  );
+  assert.throws(
+    () => loadConfig({ ...base, MATTERMOST_SUMMARY_SCHEDULE_HOUR: "24" }),
+    /must be an integer from 0 to 23/,
+  );
 });
 
 test("keeps Mattermost mutation integration disabled without a bot token", () => {

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  hasExactMattermostMention,
   isSafeRepositoryAlias,
   isSafeRunId,
   parseMattermostCommand,
@@ -75,6 +76,21 @@ test("parses every run-ID command into its own discriminant", () => {
       { kind, runId: "run_1234-abcd" },
     );
   }
+});
+
+test("parses an explicit Thread lease stop without a Run ID", () => {
+  assert.deepEqual(
+    parseMattermostCommand("@gamebot stop", "gamebot"),
+    { kind: "stop_thread" },
+  );
+  assert.deepEqual(
+    parseMattermostCommand("@gamebot stop now", "gamebot"),
+    {
+      kind: "invalid",
+      code: "unexpected_arguments",
+      message: "stop does not accept arguments",
+    },
+  );
 });
 
 test("rejects repository aliases that could be paths or ambiguous names", () => {
@@ -172,10 +188,9 @@ test("preserves natural language without interpreting embedded commands", () => 
   assert.notEqual(result.kind, "run");
 });
 
-test("ignores messages that do not begin with an exact bot mention", () => {
+test("ignores messages without an exact bot mention", () => {
   for (const message of [
     "run game-client implement it",
-    `hello @${BOT} run game-client implement it`,
     `@${BOT}-other run game-client implement it`,
     "@another-bot run game-client implement it",
   ]) {
@@ -184,6 +199,30 @@ test("ignores messages that do not begin with an exact bot mention", () => {
       reason: "not_addressed_to_bot",
     });
   }
+});
+
+test("accepts an exact mention anywhere and preserves surrounding prose", () => {
+  assert.deepEqual(
+    parseMattermostCommand(
+      "请帮忙 @GameStudioFlow-Agent 看下这个错误",
+      BOT,
+    ),
+    {
+      kind: "run_natural_language",
+      instruction: "请帮忙  看下这个错误",
+    },
+  );
+  assert.equal(
+    hasExactMattermostMention(
+      "请帮忙 @GameStudioFlow-Agent 看下这个错误",
+      BOT,
+    ),
+    true,
+  );
+  assert.equal(
+    hasExactMattermostMention(`@${BOT}-extra 不应触发`, BOT),
+    false,
+  );
 });
 
 test("returns a structured error for an unsafe configured bot username", () => {

@@ -18,6 +18,7 @@ export interface MattermostNaturalLanguageConfig {
 }
 
 export interface MattermostBotConfig {
+  readonly agentId: "coding";
   readonly token: string;
   readonly username: string;
   readonly actionUrl: URL;
@@ -32,12 +33,18 @@ export interface MattermostBotConfig {
   readonly executorProfileId: string;
   readonly runTimeoutMs: number;
   readonly maxConcurrentRuns: number;
+  readonly initialBackfillDays: number;
+  readonly initialBackfillMaxPosts: number;
+  readonly participationLeaseMs: number;
   readonly naturalLanguage?: MattermostNaturalLanguageConfig;
 }
 
 const DEFAULT_MATTERMOST_BOT_USERNAME = "gamestudioflow-agent";
 const DEFAULT_MATTERMOST_RUN_TIMEOUT_MS = 900_000;
 const DEFAULT_MATTERMOST_MAX_CONCURRENT_RUNS = 1;
+const DEFAULT_INITIAL_BACKFILL_DAYS = 30;
+const DEFAULT_INITIAL_BACKFILL_MAX_POSTS = 10_000;
+const DEFAULT_PARTICIPATION_LEASE_MS = 24 * 60 * 60 * 1_000;
 const SAFE_ALIAS = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9])?$/;
 const SAFE_MATTERMOST_ID = /^[a-z0-9]{26}$/;
 
@@ -203,6 +210,7 @@ export function loadMattermostBotConfig(
   }
   const naturalLanguage = parseNaturalLanguageConfig(environment);
   return {
+    agentId: "coding",
     token,
     username,
     actionUrl: parseHttpUrl(environment, "MATTERMOST_ACTION_URL"),
@@ -226,7 +234,7 @@ export function loadMattermostBotConfig(
     allowedChannelIds: parseCommaSeparatedIds(
       environment,
       "MATTERMOST_ALLOWED_CHANNEL_IDS",
-      false,
+      true,
     ),
     repositories: parseRepositoryAliases(environment, agentWorkspaceRoot),
     workspaceId: requireEnvironmentValue(environment, "KANDEV_WORKSPACE_ID"),
@@ -249,6 +257,21 @@ export function loadMattermostBotConfig(
       environment.MATTERMOST_MAX_CONCURRENT_RUNS,
       "MATTERMOST_MAX_CONCURRENT_RUNS",
       DEFAULT_MATTERMOST_MAX_CONCURRENT_RUNS,
+    ),
+    initialBackfillDays: parsePositiveInteger(
+      environment.MATTERMOST_INITIAL_BACKFILL_DAYS,
+      "MATTERMOST_INITIAL_BACKFILL_DAYS",
+      DEFAULT_INITIAL_BACKFILL_DAYS,
+    ),
+    initialBackfillMaxPosts: parsePositiveInteger(
+      environment.MATTERMOST_INITIAL_BACKFILL_MAX_POSTS,
+      "MATTERMOST_INITIAL_BACKFILL_MAX_POSTS",
+      DEFAULT_INITIAL_BACKFILL_MAX_POSTS,
+    ),
+    participationLeaseMs: parsePositiveInteger(
+      environment.MATTERMOST_PARTICIPATION_LEASE_MS,
+      "MATTERMOST_PARTICIPATION_LEASE_MS",
+      DEFAULT_PARTICIPATION_LEASE_MS,
     ),
     ...(naturalLanguage === undefined ? {} : { naturalLanguage }),
   };

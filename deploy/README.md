@@ -277,6 +277,9 @@ MATTERMOST_ALLOWED_USER_IDS=<user-id>
 MATTERMOST_ALLOWED_CHANNEL_IDS=<channel-id>
 MATTERMOST_REPOSITORIES_JSON={"combat":"/srv/gamestudioflow-agent/repositories/combat"}
 MATTERMOST_MAX_CONCURRENT_RUNS=1
+MATTERMOST_INITIAL_BACKFILL_DAYS=30
+MATTERMOST_INITIAL_BACKFILL_MAX_POSTS=10000
+MATTERMOST_PARTICIPATION_LEASE_MS=86400000
 ```
 
 `MATTERMOST_REPOSITORIES_JSON` is an administrative allowlist; chat commands
@@ -289,15 +292,19 @@ Bridge after changing these settings, then send:
 @gamestudioflow-agent 请修复 combat 仓库中的格挡判定并运行测试
 ```
 
-Every nonempty natural-language mention starts a repository-bound, sandboxed
+An authorized mention anywhere in a post starts a repository-bound, sandboxed
 Kandev/Codex Agent Turn immediately; there is no new Draft or confirmation
-button. With one repository alias this works without a separate routing
-provider. With multiple aliases, configure the optional strict-JSON repository
-router or use the deterministic `run <alias> <instruction>` command. The router
-only selects an allowlisted repository and display title: it does not decide
-whether the request is a question or a coding task. Codex makes that decision in
-the Agent Turn. Final text with a clean worktree is posted to the source Thread
-without a Candidate; verified non-empty changes enter the existing Candidate
+button. It also opens a 24-hour participation lease for that Thread, so later
+authorized replies can wake a new, independent single-Turn Run without another
+mention. Ordinary channel messages are indexed as metadata only and never call
+the model. Use `@gamestudioflow-agent stop` to end the Thread lease. With one
+repository alias this works without a separate routing provider. With multiple
+aliases, configure the optional strict-JSON repository router or use the
+deterministic `run <alias> <instruction>` command. The router only selects an
+allowlisted repository and display title: it does not decide whether the request
+is a question or a coding task. Codex makes that decision in the Agent Turn.
+Final text with a clean worktree is posted to the source Thread without a
+Candidate; verified non-empty changes enter the existing Candidate
 Gate. The explicit `run` command remains the strict code-producing path.
 
 The Compose file sets Mattermost's untrusted-internal-connection allowlist to

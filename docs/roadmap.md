@@ -155,22 +155,24 @@ Gate；当前 upstream restricted mode/teardown receipt 尚未满足这一部分
 
 ## M2：Mattermost 协作闭环
 
-- 已实现专用 Bot mention 入口与线程回帖，不开发自定义前端。
-- 已实现确定性 `run/status/cancel/candidate/approve/promote`；其他非空自由文本 mention
-  经过 allowlist 与仓库路由后立即启动受限的 Kandev/Codex Agent Turn，不生成新
-  Draft 或确认按钮。Bridge 不预判问答或编码；
+- 已实现独立 Bot、频道修订元数据索引与线程回帖，不开发自定义前端。
+- 已实现确定性 `run/status/cancel/candidate/approve/promote/stop`；任意位置 mention
+  与 24 小时 Thread 租约内回复经过 allowlist、冻结 Conversation Snapshot 和仓库
+  路由后启动独立的 Kandev/Codex Agent Turn，不生成新 Draft 或确认按钮；
 - Agent Turn 的有效结果按权威事实分流：最终文本且 worktree 无修改时回帖且不生成
   Candidate；经验证存在非空 Git Diff 时进入现有严格 Candidate Gate。显式 `run`
   继续要求代码 Candidate；无有效文本或无法证明安全收敛时失败关闭；
-- 已持久化 `post_id` inbox 幂等、Thread ↔ Run 绑定、legacy Draft 与回复 outbox；
-  仓库只能由管理员 alias allowlist 选择。
+- 已持久化 metadata-only 修订、agent/channel 与 offered/committed cursor、Thread
+  lease、`post_id` inbox 幂等、Thread ↔ Run 绑定、legacy Draft 与回复 outbox；
+  正文仅在唤醒时进入有保留期限的 CAS Snapshot。
 - 签名 action 端点、配置和 Draft 表仅为旧部署已经创建的卡片保留兼容，不属于默认
   新请求流程；
 - 已显示 Run 状态与 Candidate digest，并使用已认证 Mattermost 用户执行 Approval。
 - Promotion 只调用 Kernel Gate，不执行 Git 副作用；M3 的可信 CI Evidence 接入前
   正常结果保持 `HOLD`。
-- 待完成：通用 Topic ↔ Proposal 策划版本流、完整 Diff/Evidence 展示、多人端到端
-  验收、可靠 transport lease/replay，以及可选 Slash Command。
+- 待完成：Summary Host Utility 的强制 hard read-only/no-MCP 证明、通用 Topic ↔
+  Proposal 策划版本流、完整 Diff/Evidence 展示、多人端到端验收、多实例 transport
+  ownership lease，以及可选 Slash Command。
 
 完成标准仍为：两个人可以只通过 Mattermost 完成创建、执行、审查、策划更新和
 Promotion。当前实现是可运行的 M2 最小闭环，尚未宣称达到完整完成标准。

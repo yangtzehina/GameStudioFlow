@@ -5,10 +5,11 @@
 本文记录本次 M2 最小实现的架构与运维边界。当前交付标记为
 **Kandev + ACP Private Preview**，仅支持可信单用户和 loopback/private-network
 验证，不是多用户生产部署承诺。Mattermost Bot 通过 WebSocket 消费
-`posted` 事件，并对显式允许的 Channel 做周期性 REST 补扫；以 Bot mention 开头的
-非空自由文本经过授权与仓库路由后立即启动受限的 Kandev/Codex Agent Turn，不创建
-新 Draft 或确认按钮。Bridge 不预判问答或编码，而是按 Agent 的权威最终文本与实际
-Git 结果分流。旧 Draft/action 仅为行为变更前已经发出的签名卡片保留兼容。更完整的
+新增、编辑和删除事件，并对显式允许的 Channel 做周期性 REST 补扫；授权用户在消息
+任意位置 mention Bot，或在有效 24 小时 Thread 参与租约内回复，都会立即启动独立、受限
+的 Kandev/Codex Agent Turn，不创建新 Draft 或确认按钮。Bridge 不预判问答或编码，而是
+按 Agent 的权威最终文本与实际 Git 结果分流。旧 Draft/action 仅为行为变更前已经发出的
+签名卡片保留兼容。更完整的
 Topic ↔ Proposal、可信 CI webhook 和细粒度角色体系仍是后续里程碑。所有实现继续服从 [架构说明](architecture.md)、
 [状态所有权](state-ownership.md) 和 [M1 Kandev 契约](m1-kandev-contract.md)。
 
@@ -27,18 +28,22 @@ Mattermost 和 Kandev 不是二选一：
 - **Git/CI 是代码和验证事实面**：Git 保存代码事实，可信 CI 才能提供可满足策略的
   Evidence。
 
+总结 Agent 目前只有无凭据 descriptor/config、严格 scope parser、cursor/分段原语、
+确定性 next-run 和 disabled scheduler；没有 Summary WebSocket、真实 timer、
+Thread-close wake、发布链或模型调用。其状态固定为
+`disabled_pending_hard_read_only`，不会影响编码链路 readiness。
+
 Mattermost Agents 可以作为可选协作扩展，但直接 mention 的统一 Turn 由 Kandev/Codex
 执行。Mattermost Agents 不能替代该 runtime、直接访问仓库、再次决定问答/编码，
 也不能成为流程状态或 Promotion 的权威写入者。
 
 本设计固定以下决策：
 
-### 直接 mention：自然语言立即启动统一 Agent Turn
+### 任意位置 mention：自然语言立即启动统一 Agent Turn
 
-- 以 `@gamestudioflow-agent` 开头的结构化命令经过身份、user/channel allowlist 和
-  参数校验后，可以直接进入对应操作；
-- mention 后的其他非空自由文本经过相同身份校验和 allowlisted repository 路由后，
-  立即冻结 Run 并交给 Kandev/Codex；
+- 结构化命令经过身份、user/channel allowlist 和参数校验后，可以直接进入对应操作；
+- 授权用户在消息任意位置的 mention 以及有效 Thread 租约内的后续回复，经相同身份校验
+  和 allowlisted repository 路由后，立即冻结 Run 并交给 Kandev/Codex；
 - 新请求不生成 Draft，不显示确认/取消按钮，也不等待第二次交互；
 - Bridge 不用关键字或第二个 LLM 判断“问答/编码”；Codex 在同一个受限 Agent Turn
   中决定给出文本答案或在隔离 worktree 中执行；
@@ -140,7 +145,8 @@ Mattermost collaboration plane
 
 ## 命令接口
 
-本次实现不是 Slash Command，而是只解析以 Bot mention 开头的消息。默认 Bot 用户名
+本次实现不是 Slash Command，而是解析包含 Bot mention 的消息；mention 可位于任意位置。
+默认 Bot 用户名
 为 `gamestudioflow-agent`，可以通过配置更改；下列命令中的用户名必须与 Bot token
 对应的真实 Mattermost 用户一致。
 
@@ -152,11 +158,14 @@ Mattermost collaboration plane
 @gamestudioflow-agent candidate <run_id>
 @gamestudioflow-agent approve <run_id>
 @gamestudioflow-agent promote <run_id>
+@gamestudioflow-agent stop
 ```
 
 规则：
 
-- 只有 leading mention 后紧跟精确命令词才是可执行命令；普通频道消息被忽略；
+- mention 可在消息任意位置；普通频道消息只进入 metadata-only 索引，不调用模型；
+- 显式 mention 会创建/续期 24 小时 Thread 参与租约；租约内授权用户的后续回复可
+  触发新的独立单 Turn Run；`stop` 结束该 Thread 的租约；
 - `run` 需要一个安全 repository alias 和非空 instruction。alias 是 opaque name，
   不是路径；它必须匹配 `MATTERMOST_REPOSITORIES_JSON`；
 - `status/cancel/candidate/approve/promote` 恰好接受一个安全 `run_id`，额外参数直接
@@ -176,9 +185,8 @@ Mattermost collaboration plane
 
 ### 自然语言入口
 
-以 Bot mention 开头、且 mention 后第一个词不是已知命令的非空文本会进入直接
-Agent Turn 路径。已知命令但缺参数或多参数时返回结构化校验错误，不会改走自由
-文本。例如：
+包含 Bot mention、且去除 mention 后第一个词不是已知命令的非空文本会进入直接 Agent
+Turn 路径。已知命令但缺参数或多参数时返回结构化校验错误，不会改走自由文本。例如：
 
 ```text
 @gamestudioflow-agent 修复完美格挡判定并跑测试
@@ -195,9 +203,10 @@ Repository: repo_game
 使用 @gamestudioflow-agent status run_01J... 查询。
 ```
 
-此处没有确认阶段。非空 mention 本身就是发起受限 Agent Turn 的明确操作；原文本会
-直接成为 Codex instruction。Bridge 不根据措辞预判问答或编码，也不把可选 NLU
-router 的输出当作 Agent 答案。Turn 收敛后只接受两类有效结果：
+此处没有确认阶段。非空 mention 本身就是发起受限 Agent Turn 的明确操作；单请求时原
+文本成为 Codex instruction，运行期间积累的多个有效 wake 则按 durable offer 顺序组成
+绑定的 `requests` Prompt。Bridge 不根据措辞预判问答或编码，也不把可选 NLU router 的
+输出当作 Agent 答案。Turn 收敛后只接受两类有效结果：
 
 - **文本结果**：存在可归属目标 turn 的权威最终 Agent 文本，且 worktree 指纹证明
   没有修改；Bridge 通过 outbox 回到原 Thread，不创建 Candidate；
@@ -248,11 +257,11 @@ Context digest 放入交互签名；因此应尽快结算或废弃遗留卡片�
 - Bot PAT 同时认证 Mattermost REST API 和 WebSocket。Bridge 启动时读取
   当前用户，若 token 的真实 username 与 `MATTERMOST_BOT_USERNAME` 不匹配则拒绝
   启动；
-- `posted` 事件中的稳定 `user_id`、`channel_id` 和 `post_id` 是本次实现的
-  identity 输入。Bridge 忽略 Bot 自己的消息和未以 Bot mention 开头的消息；
+- `posted/post_edited/post_deleted` 中的稳定 `user_id`、`channel_id` 和 `post_id`
+  是 identity 输入。Bridge 索引 allowlisted Channel 的所有成员消息，但 Bot 自己的
+  消息永不唤醒 Runtime；
 - `MATTERMOST_ALLOWED_USER_IDS` 是必填 allowlist；
-  `MATTERMOST_ALLOWED_CHANNEL_IDS` 为空时允许这些用户在任意 Channel 使用，非空时
-  只允许列出的 Channel；
+  `MATTERMOST_ALLOWED_CHANNEL_IDS` 也是必填 allowlist，且 Bot 必须是实际频道成员；
 - `approve` 会用消息的 `user_id` 回读 Mattermost API，并以
   `provider=mattermost` 和稳定 user ID 记录 Approval Actor；用户名只用于展示；
 - Legacy 交互回调 `POST /mattermost/actions` 再检查 user/channel allowlist、Draft
@@ -298,24 +307,34 @@ Agents 做一次问答/编码意图分类。
 
 幂等分三层处理：
 
-1. **Ingress dedupe + recovery**：Mattermost Adapter 以 provider-qualified event ID
-   保存原始请求 digest。WebSocket 实时消费 `posted`；只有配置了显式 Channel
-   allowlist 时，REST 补扫才用持久 cursor 回收停机/断线期间的帖子。首次启用从
-   当前时间开始，不导入旧频道历史。键为 `post_id`，digest 由 user、Channel、root
-   thread 和消息内容计算；同 ID/同 digest 重放被忽略。崩溃遗留的 `processing`
-   receipt 超出租约后可回收；已返回失败回复的 `failed` receipt 是终态 dead letter，
-   不自动重放。编辑后的同 ID/不同 digest 只写审计警告，保留原事件副作用且不执行
-   新内容。
-2. **Operation idempotency**：确定性 `run` 和自然语言 Agent Turn 都使用源
+1. **Ingress revision + continuity**：Conversation index 按 provider、Channel、Post 和
+   revision 追加保存新增、编辑与删除元数据。正文 revision 使用
+   `create_at`/`edit_at`/`delete_at` 与内容/附件 digest；reply-count bookkeeping 推进的
+   `update_at` 不单独使 Candidate stale。WebSocket 分开检查 received 与串行
+   durable-applied `seq`；序号缺口、断线、解析或 handler 失败都会 sticky degrade，普通
+   重连不能恢复 continuity。REST 补扫只能补新建 Post，不能证明断线期间编辑/删除完整。
+2. **Operation idempotency + exact offers**：每个实际 wake 事件序号都写入 durable
+   offer；同一 Thread 运行期间的 pending 恢复按精确 offers 顺序处理，不用单个最高
+   watermark 猜测。连续有效 offers 合并为下一个 Snapshot 的有序 `requests`，全部 request
+   message ID 都是 mandatory；provider cutoff 取覆盖全部请求的最大
+   `(create_at, post_id)`，Kandev Prompt 保持 offer 顺序。因此较新的无效消息不会跳过
+   更早的有效 wake。确定性 `run` 和自然语言 Agent Turn 都使用源
    `post_id`；Run service 同时比较 canonical request digest。Kernel 在同一个事务中
    写入 Run 和 start receipt，因此调用方丢失响应后重放会复用同一 Run。文本结果和
    Candidate 状态分别使用稳定 outbox/结果 key，重放不得二次调用 Codex。Legacy Draft 确认继续
    使用稳定 `draft_id`，且每个旧 Draft 只能从 `pending` 转换一次。`promote` 使用命令
-   `post_id + run_id` 派生的幂等键。
+   `post_id + run_id` 派生的幂等键。Run 建立 binding 时另存
+   `conversation_consumed_through_sequence`，表示最高已绑定/模型已消费 offer；Thread drain
+   取同 Thread bindings 的最大值过滤，防止远端回帖确认未知时重复执行。它不是 delivery
+   acknowledgement，不能推进 Conversation committed cursor。
 3. **Outbox delivery**：Bridge 以稳定语义 key 持久化 Mattermost 回帖，例如
    `reply:<post_id>:<kind>` 和 `run-status:<run_id>:<state>`。发送失败指数回退重试，
-   成功记录返回的 Mattermost post ID；回帖成功与否不改变 Kernel 事实。当前交付是
-   at-least-once：若 Mattermost 已创建帖子但 HTTP 响应丢失，重试可能产生重复回帖。
+   成功记录返回的 Mattermost post ID，并把幂等键写入 Post `props`。HTTP 响应丢失时先
+   按属性协调远端已有回帖，再决定是否重发；回帖成功与否不改变 Kernel 事实。coding
+   committed cursor 只在合并 Run 的接收或 dead-letter 回帖取得远端 Post ID 后，精确
+   commit-through 最后一个 offer；这会确认有序 offer 前缀，但不代表 Agent 已完成。
+   因此 consumed-through 可以暂时高于 committed：前者保护模型执行幂等，后者证明远端
+   Mattermost 已确认回帖，恢复逻辑不得互换二者。
 
 不得因为 HTTP/WebSocket 超时就重新创建 Proposal、Run、Kandev Task 或 Approval。
 超时代表结果未知；先按 operation/run metadata 回读权威状态，再决定恢复或失败关闭。
@@ -328,27 +347,53 @@ Agents 做一次问答/编码意图分类。
 
 ## 端到端数据流
 
-1. Mattermost 用户发送精确 `@bot` 命令，或发送 address Bot 的自由文本。
-2. Bridge 用 Bot PAT 认证事件源，以稳定 user/Channel ID 执行 allowlist，并以
-   `post_id + digest` claim inbox。
-3. 精确命令按既定语义执行；其他非空自由文本经 allowlisted repository 路由后立即
-   启动受限 Agent Turn，不持久化新 Draft、不等待按钮。旧卡片 action 走独立兼容路径。
-4. 显式 `run` 或自然语言 Agent Turn 使用 `mm-<source_post_id>` 创建 Proposal，
+1. Bridge 用独立 Bot 身份接收新增、编辑与删除事件；allowlisted Channel 的普通消息
+   只写 metadata-only revision index。正文 revision 使用 `edit_at`/`delete_at`，不使用
+   reply bookkeeping `update_at`；received/applied WS continuity 任一失败都会 sticky
+   degrade。
+2. Attention Policy 仅对授权用户的任意位置 mention 或 24 小时 Thread 租约内回复发出
+   wake，并把每个 wake 记录为精确 durable offer；初次历史回填永不触发。当前没有通用
+   timer wake 或 Thread-close handler。
+3. 单个 wake 直接冻结请求；若当前 Run 期间积累多个 wake，则在它结束后将连续有效
+   offers 按 durable sequence 合并为下一个 Snapshot 的 mandatory `requests`。provider
+   cutoff 取覆盖全部请求的最大 `(create_at, post_id)`；Bot 通过自己的频道成员权限回读
+   正文，冻结 ACL、Thread 和有限 Channel tail。Runtime 不获得 PAT 或 live Mattermost
+   工具，Prompt 按 offer 顺序合并每个请求。
+4. Bridge 以 `post_id + digest` claim 可执行 inbox。精确命令按既定语义执行；其他
+   自由文本经 allowlisted repository 路由后启动受限 Agent Turn，不等待按钮。
+5. 显式 `run` 或自然语言 Agent Turn 使用 `mm-<source_post_id>` 创建 Proposal，
    Context Kernel 创建不可变 Context，并在单个事务中冻结 Run 与源 post 的启动
-   receipt；legacy Draft 仍使用旧 `draft_id` receipt。
-5. Bridge 只把冻结 prompt 和 allowlist 中的配置发送给 Kandev；Kandev 建立
-   Task、Session、唯一 turn 和隔离 worktree，并启动 Codex。
-6. Bridge 以 Kandev REST 权威回读目标 turn/message，并检查共享 worktree Git 状态；
+   receipt；legacy Draft 仍使用旧 `draft_id` receipt。新 Channel-aware Run 的 Bridge
+   SQLite 行只保存 Frozen Conversation 引用/provenance，不保存触发
+   `title`/`instruction`；binding 的 `conversation_consumed_through_sequence` 记录本 Run
+   已消费的最高 offer，升级前 legacy 行不删除。
+6. Bridge 从 CAS 解析并校验触发请求，再把冻结 Prompt 发送给 Kandev；Kandev 建立
+   Task、Session、唯一 turn 和隔离 worktree，并启动 Codex。Kandev Task/Session 因而仍
+   持有冻结 Prompt 副本，Conversation CAS GC 不会清理该副本。
+7. Bridge 以 Kandev REST 权威回读目标 turn/message，并检查共享 worktree Git 状态；
    Kandev 通知只作为失效提示。
-7. 若结果是权威最终文本且 worktree 无修改，Bridge 通过 outbox 回到原 Thread，流程
+8. 若结果是权威最终文本且 worktree 无修改，Bridge 通过 outbox 回到原 Thread，流程
    在无 Candidate 的文本结果处结束；若存在非空修改，则继续严格 Candidate 收敛。
-8. 代码结果的 Candidate patch、Kandev Diff 快照和 manifest 进入 GameStudioFlow CAS，
+9. 代码结果的 Candidate patch、Kandev Diff 快照和 manifest 进入 GameStudioFlow CAS，
    Output 绑定原 Run、Context、Session 和 turn。Mattermost 用户的显式 `approve`
    只记录绑定当前 Output/Evidence 的 Approval。
    本次尚无可信 CI ingress；后续 CI Adapter 必须验签并绑定当前 commit/Output。
-9. Promotion Gate 重新读取 current Context、Candidate freshness、Evidence 和
+10. Promotion Gate 重新读取 current Context、Candidate freshness、Evidence 和
    Approval。缺少可信 CI 时返回 `HOLD`（2A）；成功时只更新 Kernel 并通过 outbox
    回帖（3A）。
+
+编码 Conversation Snapshot 在 capture 时登记 `audit_90d`，并在 Run binding 进入终态时
+续期；正常完成时到期点是终态续期后的 90 天。GC 只删除 retention registry 中精确登记且
+到期的新 `conversation/` namespace CAS 对象，按 7/90 天 class 正常工作。旧 root
+namespace fallback 只读兼容；若没有 reference proof，GC 失败关闭并保留可能与 Candidate
+共享的 root blob，retention registry 继续保持 live，不写删除 tombstone。该失败仅隔离
+当前对象：每次实际尝试失败的 receipt 使用固定 `delete_failed`，日志只报告脱敏的
+failed/inspected 计数。SQLite 同时持久化 `deletion_failure_count`、
+`last_deletion_attempt_at` 和 `next_deletion_attempt_at`，从 2 小时开始指数退避并封顶
+24 小时。到期查询只选择 expired 且 retry-due 的对象，并在默认 100 条批次上限之前过滤
+未到期隔离项；因此重启不会清空 quarantine，也不会让 100 个持续失败对象饿死后续
+namespaced Snapshot。同批可重试对象继续删除并 tombstone。GC 也不清理 legacy Bridge
+正文、Agent response/outbox 或 Kandev Prompt 副本。
 
 ## 失败模式与期望行为
 
@@ -367,8 +412,8 @@ Agents 做一次问答/编码意图分类。
 | 命令处理已返回失败回复 | inbox 标记终态 dead letter；不自动重放，用户用新帖子显式重试 |
 | REST `since` 返回恰好 1000 条 | 不推进 cursor 并告警；不假设结果完整 |
 | 同 Run 启动键、不同 canonical request | 协议冲突；不创建第二个 Run |
-| Mattermost 回帖失败 | Kernel 状态不回滚；outbox 重试；响应丢失时允许重复回帖 |
-| Mattermost 或 Kandev 不可达 | `/readyz` 不就绪；新 Run 不启动，已有 Run 按监督器恢复 |
+| Mattermost 回帖失败 | Kernel 状态不回滚；outbox 重试；响应丢失时先按 Post `props` 幂等键协调已有回帖 |
+| Mattermost 或 Kandev 不可达 | `/readyz` 不就绪；Kandev 断线时新 Run 持久停留 `queued`，mention 会加速 singleflight 重连，恢复后继续同一 Run；已有已绑定 Run 按执行监督器权威恢复 |
 | Kandev 创建/启动响应未知 | 按 `run_id` metadata 对账；不盲目创建第二个 Task/Session。Task 已创建但 Kernel execution 尚未绑定的极窄崩溃窗口仍是已知限制 |
 | Run deadline/人工取消 | 仅在权威状态证明 Agent 仍活动时 cancel turn；随后一次 force stop 并只读回读收敛；不生成不确定 Candidate |
 | 第二 turn、活动子 Agent、Diff 截断或 worktree 漂移 | Candidate 失败关闭，Output 为 0 |
@@ -376,7 +421,7 @@ Agents 做一次问答/编码意图分类。
 | Agent/Kandev 自报测试通过但无可信 CI | Promotion `HOLD`（2A） |
 | Approval 绑定旧 Output/Evidence/Context | 拒绝或 `HOLD`，必须重新审批 |
 | Promotion 成功 | 只更新 Kernel/outbox；不 commit/push/PR（3A） |
-| Mattermost 消息被编辑或删除 | 只影响 UI；权威 receipt 和历史仍保留 |
+| 同 Thread 消息正文被编辑、附件变化或删除 | 发布新的 desired Context，旧 Candidate 保留但 Promotion `HOLD`；只变化 `update_at` bookkeeping 时不 fence |
 
 ## 配置
 
@@ -407,7 +452,7 @@ Agents 做一次问答/编码意图分类。
 | `MATTERMOST_ACTION_URL` | Legacy Draft 按钮回调绝对 URL；Compose 内为 `http://workflow-bridge:8787/mattermost/actions`；当前入口不创建新卡片 |
 | `MATTERMOST_ACTION_SECRET` | 验证旧 Draft action HMAC；至少 32 字符；遗留卡片结算前保持原值 |
 | `MATTERMOST_ALLOWED_USER_IDS` | 必填、唯一、逗号分隔的 26 字符 Mattermost User ID |
-| `MATTERMOST_ALLOWED_CHANNEL_IDS` | 可选 Channel ID 列表；空表示不另限制 Channel |
+| `MATTERMOST_ALLOWED_CHANNEL_IDS` | 必填 Channel ID allowlist；还必须满足 Bot 的实际频道成员关系 |
 | `MATTERMOST_REPOSITORIES_JSON` | alias 到已存在且位于 workspace root 下绝对路径的 JSON object |
 | `KANDEV_WORKSPACE_ID` | 固定 Kandev workspace ID |
 | `KANDEV_WORKFLOW_ID` | 固定 Kandev workflow ID |
@@ -416,6 +461,12 @@ Agents 做一次问答/编码意图分类。
 | `KANDEV_EXECUTOR_PROFILE_ID` | 固定 executor profile ID |
 | `MATTERMOST_RUN_TIMEOUT_MS` | 正整数；默认 `900000` |
 | `MATTERMOST_MAX_CONCURRENT_RUNS` | 正整数；默认 `1` |
+| `MATTERMOST_INITIAL_BACKFILL_DAYS` | 初次只索引元数据的历史窗口；默认 `30` |
+| `MATTERMOST_INITIAL_BACKFILL_MAX_POSTS` | 初次元数据回填上限；默认 `10000` |
+| `MATTERMOST_PARTICIPATION_LEASE_MS` | Thread 参与租约；默认 `86400000`（24 小时） |
+| `MATTERMOST_SUMMARY_ENABLED` | 当前必须为 false/空；硬只读且无 MCP 的 Runtime 尚未达到启用门槛 |
+| `MATTERMOST_SUMMARY_SCHEDULE_HOUR` | 未来每日摘要小时；默认 `18` |
+| `MATTERMOST_SUMMARY_TIMEZONE` | 未来摘要时区；默认 `Asia/Singapore` |
 
 ### 可选自然语言路由
 
@@ -465,6 +516,9 @@ macOS host, dedicated unprivileged user
   SQLite/CAS；
 - Bridge 仅按同一绝对路径只读挂载 source 和 Kandev tasks subtree；
 - Kandev/Codex 由拥有 worktree 的非特权主机用户运行；
+- Kandev WebSocket 断开会立即触发 Bridge 内部指数退避重连；Mattermost mention 只会
+  缩短等待，不执行 `launchctl` 或直接重启宿主机进程。实际进程退出由 launchd
+  KeepAlive 处理，低频健康 watchdog 作为 hang 兜底；
 - Bridge 会恢复持久化的 `queued/starting/running/cancelling` 运行；正常关闭时停止接收
   新请求、请求取消本进程跟踪的活动运行，并等待后台任务收敛后再关闭 SQLite/Kernel；
 - Compose 使用保守的 180 秒 stop grace。它显著长于 95 秒 unknown-start fence，

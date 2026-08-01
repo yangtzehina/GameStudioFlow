@@ -1,5 +1,6 @@
 import {
   sha256Digest,
+  type ContentRef,
   type ContextManifest,
 } from "@gamestudioflow/protocol";
 
@@ -12,6 +13,12 @@ export interface AgentRunContextManifestInput {
   readonly repositoryPath: string;
   readonly repositoryLogicalId?: string;
   readonly metadata?: Readonly<Record<string, string>>;
+  /**
+   * Optional content-addressed planning authority. Mattermost uses its frozen
+   * Conversation Snapshot here so no trigger bytes are copied into SQLite.
+   */
+  readonly planning?: ContentRef;
+  readonly conversation?: ContentRef;
 }
 
 /** Build the frozen single-repository M1 Context used by every entrypoint. */
@@ -33,7 +40,7 @@ export function createAgentRunContextManifest(
       proposalId: input.proposalId,
       title: input.title,
       inputs: {
-        planning: [{
+        planning: [input.planning ?? {
           kind: "planning",
           uri: `inline://${input.proposalId}/instruction`,
           digest: sha256Digest(input.instruction),
@@ -45,6 +52,9 @@ export function createAgentRunContextManifest(
           uri: `git://${logicalId}@${commit}`,
           digest: sha256Digest(archive),
         }],
+        ...(input.conversation === undefined
+          ? {}
+          : { conversation: [input.conversation] }),
       },
       promotionPolicy: {
         requiredEvidenceKinds: ["tests"],

@@ -15,6 +15,12 @@ const config: WorkflowBridgeConfig = {
   kandevRequestTimeoutMs: 10_000,
   kandevUrl: new URL("http://kandev.internal:8080"),
   mattermostUrl: new URL("https://chat.example.com"),
+  mattermostSummary: {
+    enabled: false,
+    status: "disabled_pending_hard_read_only",
+    scheduleHour: 18,
+    timezone: "Asia/Singapore",
+  },
   port: 8787,
 };
 
@@ -64,6 +70,7 @@ test("GET /readyz reports configuration readiness without probing integrations",
   assert.deepEqual(await response.json(), {
     checks: {
       configuration: "ok",
+      conversation: "disabled",
     },
     service: "workflow-bridge",
     status: "ready",
@@ -106,6 +113,7 @@ test("readiness fails closed when the Kandev agent is not runnable", async () =>
         contextKernel: "ok",
         kandev: "error",
         kandevAgentStatus: "auth_required",
+        conversation: "disabled",
       },
       service: "workflow-bridge",
       status: "not_ready",
@@ -133,7 +141,11 @@ test("readiness fails closed when the enabled Mattermost transport is unavailabl
     const response = await fetch(`http://127.0.0.1:${address.port}/readyz`);
     assert.equal(response.status, 503);
     assert.deepEqual(await response.json(), {
-      checks: { configuration: "ok", mattermost: "error" },
+      checks: {
+        configuration: "ok",
+        conversation: "disabled",
+        mattermost: "error",
+      },
       service: "workflow-bridge",
       status: "not_ready",
     });

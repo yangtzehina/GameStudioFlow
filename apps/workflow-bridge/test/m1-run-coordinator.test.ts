@@ -19,6 +19,7 @@ import {
   type RunExecution,
 } from "@gamestudioflow/context-kernel";
 import {
+  canonicalJson,
   sha256Digest,
   type ContextManifest,
   type JsonValue,
@@ -1391,6 +1392,92 @@ function m1LaunchInput(
   };
 }
 
+function mattermostConversationSnapshot(
+  triggerAuthor = "user-1",
+): string {
+  const instruction =
+    "@gamestudioflow-agent run combat implement the frozen request";
+  const timestamp = "2026-07-31T01:00:00.000Z";
+  return canonicalJson({
+    schemaVersion: "gamestudioflow.conversation-snapshot.v1",
+    policyVersion: "mattermost-coding-context-v1",
+    agentId: "coding",
+    scope: {
+      provider: "mattermost",
+      channelId: "channel-1",
+      threadId: "post-trigger",
+    },
+    captureIdentity: { provider: "mattermost", subjectId: "bot-1" },
+    accessDecision: {
+      decision: "allowed",
+      policyId: "mattermost-membership-and-allowlist-v1",
+      requesterSubjectId: triggerAuthor,
+      channelVisibility: "private",
+      decidedAt: timestamp,
+    },
+    cutoff: {
+      sourceCursor: "100:post-trigger",
+      createdAt: timestamp,
+      messageId: "post-trigger",
+    },
+    capturedAt: timestamp,
+    selection: {
+      mode: "coding_context",
+      maxMessages: 250,
+      maxContentBytes: 80 * 1_024,
+      sourceComplete: true,
+      availableMessageCount: 1,
+      selectedMessageCount: 1,
+      excludedMessageCount: 0,
+      selectedContentBytes: Buffer.byteLength(instruction),
+      truncated: false,
+      truncationReasons: [],
+    },
+    messages: [{
+      messageId: "post-trigger",
+      authorSubjectId: "user-1",
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      content: instruction,
+      contentDigest: sha256Digest(instruction),
+      attachments: [],
+    }],
+    trigger: {
+      messageId: "post-trigger",
+      authorSubjectId: triggerAuthor,
+      createdAt: timestamp,
+    },
+  });
+}
+
+function mattermostConversationManifest(
+  proposalId: string,
+  conversation: ReturnType<ContentAddressedArtifactStore["put"]>,
+): ContextManifest {
+  const base = manifest(proposalId);
+  return {
+    ...base,
+    title: "Mattermost coding request",
+    inputs: {
+      ...base.inputs,
+      planning: [conversation],
+      conversation: [conversation],
+    },
+    metadata: {
+      entrypoint: "mattermost",
+      repository_alias: "combat",
+      request_source: "conversation_trigger_v1",
+      conversation_agent: "coding",
+      conversation_actor: "user-1",
+      conversation_channel: "channel-1",
+      conversation_cutoff: "100:post-trigger",
+      conversation_policy: "mattermost-coding-context-v1",
+      conversation_thread: "post-trigger",
+      conversation_trigger: "post-trigger",
+    },
+  };
+}
+
 function externalInboxCount(directory: string): number {
   const database = new DatabaseSync(path.join(directory, "kernel.sqlite"));
   try {
@@ -1414,6 +1501,79 @@ function outputCount(directory: string): number {
     database.close();
   }
 }
+
+test("Mattermost CAS request failures happen before Kandev Task creation", async (t) => {
+  await t.test("missing Conversation CAS", async () => {
+    let artifacts!: ContentAddressedArtifactStore;
+    const { directory, kernel, client, coordinator } = fixture({
+      artifactStoreFactory: (artifactDirectory) => {
+        artifacts = new ContentAddressedArtifactStore(artifactDirectory);
+        return artifacts;
+      },
+    });
+    try {
+      const proposalId = "PROP-MM-MISSING-CAS";
+      const conversation = artifacts.put(
+        "conversation/transcript+json",
+        mattermostConversationSnapshot(),
+      );
+      kernel.publishContext(
+        proposalId,
+        mattermostConversationManifest(proposalId, conversation),
+      );
+      const run = kernel.startRun(proposalId, "codex");
+      assert.equal(artifacts.delete(conversation.digest, conversation.kind), true);
+
+      await assert.rejects(
+        () => coordinator.launch(m1LaunchInput(run, {
+          title: "Mattermost coding request",
+          instruction: "[resolved from frozen Mattermost conversation]",
+        })),
+        /ENOENT|no such file/i,
+      );
+      assert.equal(client.negotiateCalls, 0);
+      assert.equal(client.createTaskCalls, 0);
+    } finally {
+      kernel.close();
+      rmSync(directory, { force: true, recursive: true });
+    }
+  });
+
+  await t.test("trigger provenance drift", async () => {
+    let artifacts!: ContentAddressedArtifactStore;
+    const { directory, kernel, client, coordinator } = fixture({
+      artifactStoreFactory: (artifactDirectory) => {
+        artifacts = new ContentAddressedArtifactStore(artifactDirectory);
+        return artifacts;
+      },
+    });
+    try {
+      const proposalId = "PROP-MM-TRIGGER-DRIFT";
+      const conversation = artifacts.put(
+        "conversation/transcript+json",
+        mattermostConversationSnapshot("different-user"),
+      );
+      kernel.publishContext(
+        proposalId,
+        mattermostConversationManifest(proposalId, conversation),
+      );
+      const run = kernel.startRun(proposalId, "codex");
+
+      await assert.rejects(
+        () => coordinator.launch(m1LaunchInput(run, {
+          title: "Mattermost coding request",
+          instruction: "[resolved from frozen Mattermost conversation]",
+        })),
+        /provenance does not match|trigger is missing, deleted, or inconsistent/,
+      );
+      assert.equal(client.negotiateCalls, 0);
+      assert.equal(client.createTaskCalls, 0);
+    } finally {
+      kernel.close();
+      rmSync(directory, { force: true, recursive: true });
+    }
+  });
+});
 
 test("the persisted Run task kind cannot be changed at launch or collection", async (t) => {
   await t.test("launch rejects a forged task kind before Kandev is touched", async () => {

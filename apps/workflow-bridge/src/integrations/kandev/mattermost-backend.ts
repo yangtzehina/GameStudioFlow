@@ -7,8 +7,10 @@ import {
 
 import type {
   AgentRunOutcome,
+  FrozenConversationContext,
   ManagedAgentRunBackendPort,
 } from "../../application/agent-runs/contracts.js";
+import { CONVERSATION_TRIGGER_REQUEST_SOURCE } from "../../application/agent-runs/contracts.js";
 import { createAgentRunContextManifest } from "../../application/agent-runs/context.js";
 import { gitMetadataText } from "../../application/agent-runs/git-worktree.js";
 import { HostAgentWorkspaceBoundary } from "../../application/agent-runs/workspace-boundary.js";
@@ -24,6 +26,10 @@ export interface KandevMattermostBackendOptions {
   readonly executorId: string;
   readonly executorProfileId: string;
 }
+
+export const MATTERMOST_CONTEXT_TITLE = "Mattermost coding request";
+const FROZEN_CONVERSATION_REQUEST_PLACEHOLDER =
+  "[resolved from frozen Mattermost conversation]";
 
 export class KandevMattermostBackend
   implements ManagedAgentRunBackendPort<string> {
@@ -52,19 +58,49 @@ export class KandevMattermostBackend
     readonly repository: string;
     readonly title: string;
     readonly instruction: string;
+    readonly conversation?: FrozenConversationContext;
+    readonly supersede?: boolean;
   }): void {
     const repository = this.#boundary.source(input.repository);
+    const conversationRequest = input.conversation !== undefined;
+    const conversationRequestIds = input.conversation === undefined
+      ? []
+      : input.conversation.requestPostIds ?? [input.conversation.triggerPostId];
     const manifest = createAgentRunContextManifest(
       {
         proposalId: input.proposalId,
-        title: input.title,
-        instruction: input.instruction,
+        title: conversationRequest ? MATTERMOST_CONTEXT_TITLE : input.title,
+        instruction: conversationRequest
+          ? FROZEN_CONVERSATION_REQUEST_PLACEHOLDER
+          : input.instruction,
         repositoryPath: repository,
         repositoryLogicalId: input.repositoryAlias,
         metadata: {
           entrypoint: "mattermost",
           repository_alias: input.repositoryAlias,
+          ...(input.conversation === undefined
+            ? {}
+            : {
+                conversation_agent: input.conversation.agentId,
+                conversation_actor: input.conversation.actorUserId,
+                conversation_channel: input.conversation.channelId,
+                conversation_cutoff: input.conversation.cutoff,
+                conversation_policy: input.conversation.policyVersion,
+                conversation_thread: input.conversation.threadId,
+                conversation_trigger: input.conversation.triggerPostId,
+                conversation_request_count: String(conversationRequestIds.length),
+                conversation_requests_digest: sha256Digest(
+                  canonicalJson(conversationRequestIds),
+                ),
+                request_source: CONVERSATION_TRIGGER_REQUEST_SOURCE,
+              }),
         },
+        ...(input.conversation === undefined
+          ? {}
+          : { planning: input.conversation.artifact }),
+        ...(input.conversation === undefined
+          ? {}
+          : { conversation: input.conversation.artifact }),
       },
       this.#options.agentWorkspaceRoot,
       this.#options.bridgeControlRoot,
@@ -76,6 +112,10 @@ export class KandevMattermostBackend
         current.desiredContext.digest !== sha256Digest(manifest) ||
         canonicalJson(current.desiredContext.manifest) !== canonicalJson(manifest)
       ) {
+        if (input.supersede === true) {
+          this.#kernel.publishContext(input.proposalId, manifest);
+          return;
+        }
         throw new Error(
           `Mattermost proposal already exists with different context: ${input.proposalId}`,
         );
@@ -98,6 +138,7 @@ export class KandevMattermostBackend
     readonly repository: string;
     readonly title: string;
     readonly instruction: string;
+    readonly conversation?: FrozenConversationContext;
     readonly deadlineAt: string;
   }): Promise<void> {
     try {
@@ -128,8 +169,12 @@ export class KandevMattermostBackend
       workspaceId: this.#options.workspaceId,
       workflowId: this.#options.workflowId,
       workflowStepId: this.#options.workflowStepId,
-      title: input.title,
-      instruction: input.instruction,
+      title: input.conversation === undefined
+        ? input.title
+        : MATTERMOST_CONTEXT_TITLE,
+      instruction: input.conversation === undefined
+        ? input.instruction
+        : FROZEN_CONVERSATION_REQUEST_PLACEHOLDER,
       repositories: [{
         localPath: repository,
         baseBranch: gitMetadataText(repository, ["branch", "--show-current"]),

@@ -38,6 +38,25 @@ export interface KandevClientOptions {
   readonly webSocketFactory?: KandevWebSocketFactory;
 }
 
+export type KandevConnectionState =
+  | "connecting"
+  | "connected"
+  | "disconnected"
+  | "closed";
+
+/**
+ * Transport lifecycle hint. It never proves Kandev task/session state; callers
+ * must still reconcile authoritative execution state after reconnecting.
+ */
+export interface KandevConnectionStateEvent {
+  readonly state: KandevConnectionState;
+  readonly reason?: string;
+  readonly code?: number;
+}
+
+export type KandevConnectionStateListener =
+  (event: KandevConnectionStateEvent) => void;
+
 export type KandevCapabilityStatus =
   | "probing"
   | "ok"

@@ -18,6 +18,10 @@ export type MattermostHelpCommand = Readonly<{
   kind: "help";
 }>;
 
+export type MattermostStopThreadCommand = Readonly<{
+  kind: "stop_thread";
+}>;
+
 /** Unrecognized addressed text is routed before it becomes a coding run. */
 export type MattermostNaturalLanguageRun = Readonly<{
   kind: "run_natural_language";
@@ -48,6 +52,7 @@ export type MattermostCommandParseResult =
   | MattermostRunCommand
   | MattermostRunIdCommand
   | MattermostHelpCommand
+  | MattermostStopThreadCommand
   | MattermostNaturalLanguageRun
   | MattermostInvalidCommand
   | MattermostIgnoredMessage;
@@ -118,31 +123,54 @@ function normalizedBotUsername(value: string): string | undefined {
   return username;
 }
 
-function bodyAfterLeadingMention(
+function exactMentionRange(
+  message: string,
+  botUsername: string,
+): Readonly<{ start: number; end: number }> | undefined {
+  const lower = message.toLowerCase();
+  const mention = `@${botUsername.toLowerCase()}`;
+  let offset = 0;
+  while (offset < message.length) {
+    const start = lower.indexOf(mention, offset);
+    if (start === -1) return undefined;
+    const before = start === 0 ? undefined : message[start - 1];
+    const after = message[start + mention.length];
+    const safeBoundary = (value: string | undefined): boolean =>
+      value === undefined || !/[A-Za-z0-9._-]/.test(value);
+    if (safeBoundary(before) && safeBoundary(after)) {
+      return { start, end: start + mention.length };
+    }
+    offset = start + mention.length;
+  }
+  return undefined;
+}
+
+/** True only for a complete, case-insensitive Mattermost username mention. */
+export function hasExactMattermostMention(
+  message: string,
+  botUsername: string,
+): boolean {
+  const username = normalizedBotUsername(botUsername);
+  return username !== undefined && exactMentionRange(message, username) !== undefined;
+}
+
+function bodyAfterMention(
   message: string,
   botUsername: string,
 ): string | undefined {
-  const input = withoutLeadingWhitespace(message);
-  const mention = `@${botUsername}`;
-  if (input.slice(0, mention.length).toLowerCase() !== mention.toLowerCase()) {
-    return undefined;
+  const range = exactMentionRange(message, botUsername);
+  if (range === undefined) return undefined;
+
+  const prefix = message.slice(0, range.start);
+  let suffix = message.slice(range.end);
+  if (suffix.startsWith(":") || suffix.startsWith(",")) {
+    suffix = suffix.slice(1);
   }
 
-  const boundary = input[mention.length];
-  if (
-    boundary !== undefined &&
-    !/\s/.test(boundary) &&
-    boundary !== ":" &&
-    boundary !== ","
-  ) {
-    return undefined;
+  if (prefix.trim() === "") {
+    return withoutLeadingWhitespace(suffix);
   }
-
-  let rest = input.slice(mention.length);
-  if (rest.startsWith(":") || rest.startsWith(",")) {
-    rest = rest.slice(1);
-  }
-  return withoutLeadingWhitespace(rest);
+  return `${prefix}${suffix}`.trimStart();
 }
 
 function parseRunCommand(rest: string): MattermostCommandParseResult {
@@ -204,9 +232,10 @@ function parseRunIdCommand(
 /**
  * Parses a Mattermost post addressed to a bot.
  *
- * Exact commands immediately following a leading bot mention are parsed
- * deterministically. Other non-empty addressed text becomes a natural-language
- * run request whose repository is selected by the caller's allowlisted router.
+ * Exact commands immediately following a bot mention are parsed
+ * deterministically. A mention may occur anywhere; surrounding prose becomes a
+ * natural-language run request whose repository is selected by the caller's
+ * allowlisted router.
  */
 export function parseMattermostCommand(
   message: string,
@@ -220,7 +249,7 @@ export function parseMattermostCommand(
     );
   }
 
-  const body = bodyAfterLeadingMention(message, username);
+  const body = bodyAfterMention(message, username);
   if (body === undefined) {
     return { kind: "ignored", reason: "not_addressed_to_bot" };
   }
@@ -243,6 +272,14 @@ export function parseMattermostCommand(
         );
       }
       return { kind: "help" };
+    case "stop":
+      if (head.rest.trim() !== "") {
+        return invalid(
+          "unexpected_arguments",
+          "stop does not accept arguments",
+        );
+      }
+      return { kind: "stop_thread" };
     case "run":
       return parseRunCommand(head.rest);
     case "status":

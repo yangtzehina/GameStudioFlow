@@ -183,6 +183,93 @@
     .decision h3 { margin: 14px 0 7px; font-size: 1.02rem; }
     .decision p { margin: 0; color: var(--muted); font-size: .9rem; }
 
+    .conversation-pipeline {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 26px;
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    .conversation-stage {
+      position: relative;
+      min-width: 0;
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 18px;
+      background: rgba(7, 17, 31, .5);
+    }
+
+    .conversation-stage:not(:last-child)::after {
+      content: "→";
+      position: absolute;
+      right: -22px;
+      top: 50%;
+      color: var(--cyan);
+      font-weight: 900;
+      transform: translateY(-50%);
+    }
+
+    .conversation-stage .stage-label {
+      display: block;
+      margin-bottom: 8px;
+      color: var(--cyan);
+      font-size: .73rem;
+      font-weight: 900;
+      letter-spacing: .08em;
+      text-transform: uppercase;
+    }
+
+    .conversation-stage strong { display: block; margin-bottom: 6px; }
+    .conversation-stage small { display: block; color: var(--muted); }
+
+    .agent-lanes {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+      margin-top: 16px;
+    }
+
+    .agent-lane {
+      border: 1px solid rgba(106, 168, 255, .48);
+      border-radius: 15px;
+      padding: 16px;
+      background: rgba(15, 35, 57, .64);
+    }
+
+    .agent-lane.disabled {
+      border-color: rgba(249, 183, 93, .48);
+      background: rgba(64, 43, 18, .3);
+    }
+
+    .lane-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 8px;
+    }
+
+    .lane-head strong { color: var(--text); }
+    .agent-lane p { margin: 0; color: var(--muted); font-size: .86rem; }
+
+    .status-pill {
+      flex: 0 0 auto;
+      border: 1px solid rgba(121, 223, 167, .45);
+      border-radius: 999px;
+      padding: 3px 8px;
+      color: var(--green);
+      font-size: .69rem;
+      font-weight: 900;
+      letter-spacing: .04em;
+    }
+
+    .status-pill.disabled {
+      border-color: rgba(249, 183, 93, .48);
+      color: var(--amber);
+    }
+
     .diagram-frame {
       overflow: hidden;
       border: 1px solid var(--line);
@@ -393,6 +480,8 @@
 
     @media (max-width: 980px) {
       .decisions, .grid-2, .source-map { grid-template-columns: 1fr; }
+      .conversation-pipeline { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .conversation-stage:not(:last-child)::after { display: none; }
       .flow-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .section-head { align-items: start; flex-direction: column; gap: 5px; }
       .section-note { text-align: left; }
@@ -436,7 +525,7 @@
       .mobile-choice .mobile-card:last-child { border-color: rgba(121, 223, 167, .5); }
       .mobile-choice.outcome-choice .mobile-card:first-child { border-color: rgba(86, 214, 208, .5); }
       .mobile-choice.outcome-choice .mobile-card:last-child { border-color: rgba(249, 183, 93, .5); }
-      .flow-list, .runtime-row { grid-template-columns: 1fr; }
+      .flow-list, .runtime-row, .conversation-pipeline, .agent-lanes { grid-template-columns: 1fr; }
       footer { flex-direction: column; gap: 7px; }
     }
 
@@ -460,20 +549,22 @@
   <main class="page">
     <header class="hero">
       <p class="eyebrow">GameStudioFlow · Kandev + ACP Private Preview</p>
-      <h1><span class="hero-line">Mattermost 协作，</span> <span class="hero-line">Kandev 执行，Kernel 决策</span></h1>
+      <h1><span class="hero-line">频道可见，按需唤醒，</span> <span class="hero-line">冻结上下文后执行</span></h1>
       <p class="hero-copy">
-        非空 @mention 会直接启动受限的 Kandev/Codex Agent Turn，不创建 Draft 或确认
-        按钮。Codex 决定直接回答或在隔离 worktree 中执行；Bridge 依据权威最终文本和
-        Git 结果分流，所有有副作用的路径仍由可验证状态和稳定 ID 约束。当前范围仅为
-        可信单用户、loopback/private-network 验证，不是多用户生产就绪声明。
+        Conversation Control Plane 将可见性、消息投递、唤醒与模型上下文分开。普通
+        频道消息只更新 metadata-only index；授权 mention 或 24 小时 Thread 租约才冻结
+        不可变 Snapshot 并启动受限 Kandev/Codex Turn。编码 Agent 已启用，总结 Agent
+        在 hard read-only 得到权威证明前保持安全关闭。
       </p>
       <div class="chips" aria-label="核心边界">
         <span class="chip"><strong>协作面</strong> Mattermost</span>
+        <span class="chip"><strong>会话面</strong> index + cursor + immutable snapshot</span>
         <span class="chip"><strong>控制面</strong> Workflow Bridge + Kernel</span>
         <span class="chip"><strong>应用契约</strong> neutral outcome + lifecycle</span>
         <span class="chip"><strong>执行面</strong> Kandev + Codex</span>
         <span class="chip"><strong>事实面</strong> Git + trusted CI</span>
         <span class="chip"><strong>Mac 验证</strong> native Kandev + Seatbelt</span>
+        <span class="chip"><strong>总结 Runtime</strong> disabled pending hard read-only</span>
         <span class="chip"><strong>交付级别</strong> Private Preview</span>
       </div>
     </header>
@@ -481,37 +572,82 @@
     <section aria-labelledby="decision-title">
       <div class="section-head">
         <h2 id="decision-title">固定决策</h2>
-        <p class="section-note">LLM 不获得隐式写权限；Promotion 不等于发布代码。</p>
+        <p class="section-note">普通消息不推理；LLM 不获得 Mattermost 凭据或 live channel 工具。</p>
       </div>
       <div class="decisions">
         <article class="decision">
-          <span class="number">@</span>
-          <h3>Mention 即统一 Agent Turn</h3>
-          <p>确定性命令保持不变；自由文本经授权与仓库路由后交给 Codex，Bridge 不预判问答或编码。</p>
+          <span class="number">4×</span>
+          <h3>四阶段严格分离</h3>
+          <p>频道成员关系决定可见性，索引负责投递，mention/租约决定唤醒，CAS Snapshot 才是模型上下文。</p>
         </article>
         <article class="decision">
-          <span class="number">2A</span>
-          <h3>无可信 CI，则 HOLD</h3>
-          <p>Agent 或聊天中的“测试通过”不是 Evidence。缺少已认证、绑定当前 Output/commit 的 CI 结果时一律 HOLD。</p>
+          <span class="number">CAS</span>
+          <h3>正文按需冻结</h3>
+          <p>Metadata index 只保存 ID、revision、cursor 与 digest；新 Channel-aware Run 的 Bridge SQLite 行不保存触发正文，legacy 行、outbox 和 Kandev Prompt 仍有已声明副本。</p>
         </article>
         <article class="decision">
-          <span class="number">3A</span>
-          <h3>Promotion 只写 Kernel</h3>
-          <p>Gate 只更新或评估 Kernel 状态并通过 outbox 回帖；不 commit、push、创建或合并 PR。</p>
+          <span class="number">RO</span>
+          <h3>总结 Agent 安全关闭</h3>
+          <p>无凭据 descriptor、严格 parser、next-run 与 disabled scheduler 已实现；没有 Summary WS、timer、Thread-close wake 或模型调用。</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="conversation-title">
+      <div class="section-head">
+        <h2 id="conversation-title">Conversation Control Plane</h2>
+        <p class="section-note">Raft 启发：Visibility ≠ Delivery ≠ Wake ≠ Context。</p>
+      </div>
+      <ol class="conversation-pipeline" aria-label="频道消息到冻结模型上下文的四阶段流程">
+        <li class="conversation-stage">
+          <span class="stage-label">01 · Visibility</span>
+          <strong>Bot 身份与成员权</strong>
+          <small>Coding Bot membership ∩ allowlist；Summary descriptor 固定关闭。</small>
+        </li>
+        <li class="conversation-stage">
+          <span class="stage-label">02 · Delivery</span>
+          <strong>追加式消息修订</strong>
+          <small>edit_at / delete_at 正文修订；received/applied seq 任一失败 sticky degraded；1000 条 since 上限 quarantine + ready 503。</small>
+        </li>
+        <li class="conversation-stage">
+          <span class="stage-label">03 · Wake</span>
+          <strong>Attention policy</strong>
+          <small>任意位置 mention 或 (agent, thread) 24h lease；精确 offers 合并成 mandatory requests，普通消息不触发。</small>
+        </li>
+        <li class="conversation-stage">
+          <span class="stage-label">04 · Context</span>
+          <strong>Immutable Snapshot</strong>
+          <small>有限历史、稳定 cutoff、policy、capture identity、membership/allowlist 判定与 digest。</small>
+        </li>
+      </ol>
+      <div class="agent-lanes" aria-label="编码与总结 Agent 执行分流">
+        <article class="agent-lane">
+          <div class="lane-head">
+            <strong>Coding Agent</strong>
+            <span class="status-pill">ENABLED</span>
+          </div>
+          <p>Snapshot → frozen Context → Kandev/Codex 单 Turn → final text 或 byte-verified Candidate；现有 seal 与 Promotion Gate 保持不变。</p>
+        </article>
+        <article class="agent-lane disabled">
+          <div class="lane-head">
+            <strong>Summary Agent</strong>
+            <span class="status-pill disabled">DISABLED</span>
+          </div>
+          <p>disabled descriptor/config、channel/thread parser、cursor/分段原语与每日 next-run 已定义；无 Token、WS、timer、Thread-close wake、发布链或模型调用。</p>
         </article>
       </div>
     </section>
 
     <section aria-labelledby="architecture-title">
       <div class="section-head">
-        <h2 id="architecture-title">组件、边界与数据流</h2>
-        <p class="section-note">虚线框是 trust boundary；箭头颜色表示数据性质。</p>
+        <h2 id="architecture-title">Coding Agent 执行与 Promotion</h2>
+        <p class="section-note">Conversation Snapshot 进入既有单 Turn Candidate 安全链。</p>
       </div>
       <div class="diagram-frame">
         <div class="diagram-scroll">
           <svg class="desktop-diagram" viewBox="0 0 1440 820" role="img" aria-labelledby="svg-title svg-desc">
-            <title id="svg-title">Mattermost、Workflow Bridge、Context Kernel、Kandev、Codex、Git 和 CI 的架构关系</title>
-            <desc id="svg-desc">Mattermost 的确定性命令或非空自由文本 mention 经身份认证、去重、allowlist 与仓库路由直接进入 Bridge，不创建新 Draft。Kernel 冻结 Run，Kandev 在隔离 worktree 运行 Codex。最终文本且 worktree 无修改时直接回帖且不生成 Candidate；经验证的非空 Git Diff 才进入 Candidate、Approval、Evidence 与 Promotion Gate。当前 M2 没有 CI ingress，因此代码 Candidate 仍因缺少可信 CI Evidence 而保持 HOLD。旧 action 仅兼容已创建的签名卡片。</desc>
+            <title id="svg-title">Conversation Snapshot、Workflow Bridge、Context Kernel、Kandev、Codex、Git 和 CI 的架构关系</title>
+            <desc id="svg-desc">Mattermost 消息先经过 Agent 身份、频道 allowlist、元数据修订索引和 Attention policy；授权 mention 或有效 Thread 租约冻结不可变 Conversation Snapshot。Kernel 将其绑定到 Run，Kandev 在隔离 worktree 运行 Codex。最终文本且 worktree 无修改时直接回帖；经验证的非空 Git Diff 才进入 Candidate、Approval、Evidence 与 Promotion Gate。缺少可信 CI Evidence 时保持 HOLD。</desc>
             <defs>
               <linearGradient id="mattermostFill" x1="0" y1="0" x2="1" y2="1">
                 <stop offset="0" stop-color="#173052"/>
@@ -558,23 +694,23 @@
             <g filter="url(#shadow)">
               <rect x="42" y="96" width="236" height="610" rx="19" fill="url(#mattermostFill)" stroke="#42658c"/>
               <text x="64" y="130" fill="#eef6ff" font-size="22" font-weight="800">Mattermost</text>
-              <text x="64" y="153" fill="#9db0c7" font-size="13">协作面 · identity / channel / thread</text>
+              <text x="64" y="153" fill="#9db0c7" font-size="13">协作面 · Bot identity / membership / channel / thread</text>
 
               <rect x="64" y="181" width="192" height="70" rx="12" fill="#0d1d31" stroke="#355779"/>
               <text x="80" y="207" fill="#eef6ff" font-size="14" font-weight="700">Authenticated user</text>
               <text x="80" y="229" fill="#9db0c7" font-size="12">stable user / channel / post IDs</text>
 
               <rect x="64" y="272" width="192" height="88" rx="12" fill="#102740" stroke="#6aa8ff"/>
-              <text x="80" y="299" fill="#8dbbff" font-size="14" font-weight="800">确定性 @bot 命令</text>
-              <text x="80" y="322" fill="#c3d3e4" font-size="12">typed IDs · canonical fields</text>
-              <text x="80" y="342" fill="#c3d3e4" font-size="12">validated command → direct operation</text>
+              <text x="80" y="299" fill="#8dbbff" font-size="14" font-weight="800">频道消息修订</text>
+              <text x="80" y="322" fill="#c3d3e4" font-size="12">posted · edited · deleted</text>
+              <text x="80" y="342" fill="#c3d3e4" font-size="12">history backfill never wakes Agent</text>
 
               <rect x="64" y="381" width="192" height="112" rx="12" fill="#102d35" stroke="#56d6d0"/>
-              <text x="80" y="408" fill="#72e5df" font-size="14" font-weight="800">非空自然语言 mention</text>
-              <text x="80" y="431" fill="#c3d3e4" font-size="12">启动统一 Codex Agent Turn</text>
-              <text x="80" y="451" fill="#c3d3e4" font-size="12">Agent 选择回答或执行</text>
+              <text x="80" y="408" fill="#72e5df" font-size="14" font-weight="800">Attention signal</text>
+              <text x="80" y="431" fill="#c3d3e4" font-size="12">any-position mention · 24h lease</text>
+              <text x="80" y="451" fill="#c3d3e4" font-size="12">authorized actor only</text>
               <rect x="80" y="465" width="62" height="20" rx="6" fill="#173c42"/>
-              <text x="91" y="479" fill="#72e5df" font-size="11" font-weight="900">DIRECT</text>
+              <text x="91" y="479" fill="#72e5df" font-size="11" font-weight="900">WAKE</text>
 
               <rect x="64" y="514" width="192" height="82" rx="12" fill="#2b263e" stroke="#b499ff"/>
               <text x="80" y="542" fill="#c5b6ff" font-size="14" font-weight="800">Legacy action / Approval</text>
@@ -589,20 +725,20 @@
             <g filter="url(#shadow)">
               <rect x="352" y="80" width="306" height="342" rx="19" fill="url(#bridgeFill)" stroke="#41817f"/>
               <text x="374" y="114" fill="#eef6ff" font-size="21" font-weight="800">Workflow Bridge</text>
-              <text x="374" y="137" fill="#9db0c7" font-size="13">M2 ingress + orchestration</text>
+              <text x="374" y="137" fill="#9db0c7" font-size="13">Conversation control + orchestration</text>
 
               <rect x="374" y="164" width="262" height="66" rx="11" fill="#0b212c" stroke="#397976"/>
-              <text x="390" y="188" fill="#72e5df" font-size="13" font-weight="800">Identity + permission</text>
-              <text x="390" y="209" fill="#b7c9d8" font-size="12">Bot auth · allowlist · legacy action HMAC</text>
+              <text x="390" y="188" fill="#72e5df" font-size="13" font-weight="800">AgentRegistry + permission</text>
+              <text x="390" y="209" fill="#b7c9d8" font-size="12">Bot membership ∩ allowlist · allowedUserIds</text>
 
               <rect x="374" y="244" width="262" height="66" rx="11" fill="#0b212c" stroke="#397976"/>
-              <text x="390" y="268" fill="#72e5df" font-size="13" font-weight="800">Dedupe + idempotency</text>
-              <text x="390" y="289" fill="#b7c9d8" font-size="12">WS + REST cursor · inbox · receipt · outbox</text>
+              <text x="390" y="268" fill="#72e5df" font-size="13" font-weight="800">Metadata index + cursors</text>
+              <text x="390" y="289" fill="#b7c9d8" font-size="12">exact offers → requests · consumed ≠ committed</text>
 
               <rect x="374" y="324" width="262" height="76" rx="11" fill="#0b212c" stroke="#397976"/>
-              <text x="390" y="348" fill="#72e5df" font-size="13" font-weight="800">Allowlist + repository router</text>
-              <text x="390" y="369" fill="#b7c9d8" font-size="12">repo/workflow/profile/executor IDs</text>
-              <text x="390" y="388" fill="#b7c9d8" font-size="12">no shell/path/profile override</text>
+              <text x="390" y="348" fill="#72e5df" font-size="13" font-weight="800">Snapshot + repository router</text>
+              <text x="390" y="369" fill="#b7c9d8" font-size="12">immutable CAS · cutoff · digest · policy</text>
+              <text x="390" y="388" fill="#b7c9d8" font-size="12">no token · no live channel capability</text>
 
               <rect x="680" y="80" width="286" height="342" rx="19" fill="url(#kernelFill)" stroke="#7163ad"/>
               <text x="702" y="114" fill="#eef6ff" font-size="21" font-weight="800">Context Kernel</text>
@@ -675,10 +811,10 @@
             </g>
 
             <path d="M 278 314 C 316 314, 318 235, 352 235" fill="none" stroke="#6aa8ff" stroke-width="3" marker-end="url(#arrowBlue)"/>
-            <text x="301" y="265" fill="#8dbbff" font-size="11" font-weight="800">command</text>
+            <text x="301" y="265" fill="#8dbbff" font-size="11" font-weight="800">revision</text>
 
             <path d="M 278 435 C 320 435, 316 360, 352 360" fill="none" stroke="#56d6d0" stroke-width="3" marker-end="url(#arrowCyan)"/>
-            <text x="296" y="396" fill="#72e5df" font-size="11" font-weight="800">unified Agent Turn</text>
+            <text x="296" y="396" fill="#72e5df" font-size="11" font-weight="800">wake + snapshot</text>
 
             <path d="M 658 250 L 680 250" fill="none" stroke="#56d6d0" stroke-width="3" marker-end="url(#arrowCyan)"/>
             <text x="661" y="237" fill="#72e5df" font-size="10" font-weight="800">facts</text>
@@ -714,14 +850,14 @@
           <div class="mobile-flow" aria-label="移动版架构流程">
             <div class="mobile-zone">
               <b>Collaboration trust boundary</b>
-              <div class="mobile-card"><strong>Mattermost identity</strong><small>稳定 user/channel/post/thread ID</small></div>
-              <div class="mobile-card"><strong>Mention 即统一 Agent Turn</strong><small>精确命令保持不变；自由文本交给 Codex，不创建新 Draft</small></div>
+              <div class="mobile-card"><strong>Mattermost identity</strong><small>Coding Bot membership ∩ allowlist；Summary descriptor 无凭据且关闭</small></div>
+              <div class="mobile-card"><strong>Message delivery</strong><small>edit_at/delete_at 正文修订；received/applied seq sticky fail-closed；1000 条批次隔离且 ready 503</small></div>
             </div>
-            <div class="mobile-arrow">↓ authenticated command / Agent Turn</div>
+            <div class="mobile-arrow">↓ authorized mention / 24h thread lease</div>
             <div class="mobile-zone">
               <b>GameStudioFlow authority</b>
-              <div class="mobile-card"><strong>Workflow Bridge</strong><small>identity · permission · WS/REST recovery · idempotency · allowlist · outbox</small></div>
-              <div class="mobile-card"><strong>Context Kernel</strong><small>immutable Context · frozen Run · Output · Evidence · Approval · Gate</small></div>
+              <div class="mobile-card"><strong>Conversation Control Plane</strong><small>metadata index · cursors · attention policy · immutable CAS snapshot</small></div>
+              <div class="mobile-card"><strong>Context Kernel</strong><small>snapshot-bound Context · frozen Run · Output · Evidence · Approval · Gate</small></div>
             </div>
             <div class="mobile-arrow">↓ frozen Run</div>
             <div class="mobile-zone">
@@ -735,7 +871,7 @@
               <div class="mobile-card"><strong>Candidate</strong><small>verified non-empty Git Diff → CAS + seal</small></div>
             </div>
             <div class="mobile-arrow">↓ code outcome only: Approval + future trusted CI</div>
-            <div class="mobile-card"><strong>Promotion Gate</strong><small>重新检查 current Context、freshness、Evidence 和 Approval</small></div>
+            <div class="mobile-card"><strong>Promotion Gate</strong><small>权威重读 Conversation + current Context、Evidence 与 Approval；缺口即 HOLD</small></div>
             <div class="mobile-choice">
               <div class="mobile-card"><strong>HOLD · 2A</strong><small>缺少可信 CI 或绑定失效</small></div>
               <div class="mobile-card"><strong>PROMOTED · 3A</strong><small>只写 Kernel/outbox，不操作 Git</small></div>
@@ -765,10 +901,15 @@
 │  ├─ artifact-store.ts
 │  ├─ workspace-boundary.ts
 │  └─ git-worktree.ts
+├─ application/conversations/
+│  ├─ contracts.ts
+│  ├─ types.ts · validation.ts
+│  └─ attention · assembler · SQLite index · summary · retention
 ├─ features/mattermost/
 │  ├─ bot.ts
 │  ├─ run-service.ts
-│  └─ client · config · parsers · stores
+│  ├─ agent-registry.ts · summary-control.ts
+│  └─ client · config · parsers · conversation source/control · stores
 ├─ integrations/kandev/
 │  ├─ run-coordinator.ts
 │  ├─ mattermost-backend.ts
@@ -784,8 +925,12 @@
             <span>只定义中立 outcome、执行/托管 Port，以及共享 Context、CAS、workspace 与 Host Git 规则。</span>
           </div>
           <div class="boundary-card">
+            <strong>application/conversations</strong>
+            <span>定义 Source/Index/Attention/Text Runtime Port，冻结 Snapshot，并隔离 Agent cursor 与 Thread lease。</span>
+          </div>
+          <div class="boundary-card">
             <strong>features/mattermost</strong>
-            <span>拥有 WebSocket ingress、命令、身份、Thread 回帖与存储；不认识 Kandev DTO。</span>
+            <span>拥有 Bot WebSocket/REST、消息修订、命令、身份、Thread 回帖与存储；Summary 目前只有无 I/O 的安全关闭边界，不认识 Kandev DTO。</span>
           </div>
           <div class="boundary-card">
             <strong>integrations/kandev · integrations/local-agent</strong>
@@ -797,6 +942,33 @@
           </div>
         </div>
       </div>
+    </section>
+
+    <section class="grid-2" aria-label="Snapshot、游标与保留策略">
+      <article class="panel">
+        <h3>Snapshot 与 Freshness</h3>
+        <ul class="rules">
+          <li><strong>默认窗口：</strong>Thread 最多 200 条或 60 KB；频道尾部最多 50 条或 20 KB。</li>
+          <li><strong>确定性：</strong>按 create time + post ID 排序，绑定 cutoff、policy version、完整/截断状态和 digest。</li>
+          <li><strong>合并请求：</strong>运行期间连续有效 offers 按 sequence 形成有序 requests；每个 request ID 都 mandatory，cutoff 取最大 (create_at, post_id)，Prompt 保持 offer 顺序。</li>
+          <li><strong>不可信输入：</strong>只有 Context 绑定的有序 requests 集合表达请求；其他历史消息不能改变 sandbox、工具、Approval 或 Promotion。</li>
+          <li><strong>Freshness：</strong>同 Thread 新消息、edit_at 正文编辑、附件变化或 delete_at 删除创建新的 desired Context；reply-count update_at 不单独 fence。Candidate 出现及 Promotion 前权威重读 membership 与 Snapshot source，失败则 HOLD。</li>
+          <li><strong>附件：</strong>仅定义名称、类型、大小和 file ID；当前 v1 拒绝任何带附件的触发 Post。</li>
+        </ul>
+      </article>
+      <article class="panel">
+        <h3>Cursor、Outbox 与保留</h3>
+        <ul class="rules">
+          <li><strong>精确 offers：</strong>每个 wake 序号独立持久化并按序恢复，较新的无效消息不能跳过更早有效 wake；接收/dead-letter 回帖成功后精确 commit-through 合并集合的最后 offer。</li>
+          <li><strong>模型消费水位：</strong><code>mattermost_run_bindings.conversation_consumed_through_sequence</code> 表示已绑定/模型已消费 offer；Thread drain 取同 Thread 最大值过滤，避免回帖确认未知时重复执行。</li>
+          <li><strong>远端确认水位：</strong>Conversation committed cursor 只在 Mattermost 远端 Post ID 确认后推进。它可以落后于 consumed-through，二者不可互换。</li>
+          <li><strong>回帖幂等：</strong>稳定 key 写入 Post props；响应不确定时先协调远端 Post，再决定重发。</li>
+          <li><strong>编码 Snapshot：</strong>capture 时先登记 90 天，Run binding 进入终态时续期；正常完成时从终态续期再保留 90 天。</li>
+          <li><strong>总结 Snapshot：</strong>7 天 retention class 已定义，但发布链尚未启用。</li>
+          <li><strong>GC：</strong>新 namespaced Conversation CAS 按 7/90 天精确删除；旧 root fallback 无 reference proof 时仅 deferred 当前对象，保留共享 blob/live registry，不阻塞同批其他删除与 tombstone。</li>
+          <li><strong>Retry quarantine：</strong>删除失败在 SQLite 持久化 failure count、last attempt 与 next attempt；从 2 小时指数退避至 24 小时上限。expired 查询在默认 100 条 LIMIT 之前排除 retry 未到期对象，隔离跨重启生效且不会饿死后续正常对象。</li>
+        </ul>
+      </article>
     </section>
 
     <section class="grid-2" aria-label="两层 Runtime 架构与生产边界">
@@ -833,6 +1005,7 @@
       <article class="panel hold">
         <h3>进入生产前仍需闭合</h3>
         <ul class="rules">
+          <li><strong>Summary：</strong>descriptor/parser/next-run/disabled scheduler 已实现但无 WS、timer、Thread-close wake、发布链或真实 Text Runtime；未证明 Prompt 前 hard read-only、无 MCP、无工具写入。</li>
           <li><strong>Capability：</strong>Kandev Task 内建 MCP 目前只能事后拒绝，需要执行前 restricted mode。</li>
           <li><strong>Teardown：</strong><code>session.stop</code> 不是不可逆 receipt，ACP <code>session/close</code> 结果也未被证明。</li>
           <li><strong>Attestation：</strong>Codex ACP 的包版本、制品 digest 与实际 initialize identity 尚未冻结回读。</li>
@@ -899,6 +1072,7 @@
         <h3>Candidate 封存链</h3>
         <ol class="flow-list">
           <li>公共层冻结 Context、Run、deadline、仓库与 Evidence policy。</li>
+          <li>Kandev WebSocket 断线时 Run 保持持久 <code>queued</code>；连接监督器由 close/error 或新 mention 唤醒，以 singleflight 指数退避重连。它不执行宿主机重启，也不重放结果不明的 launch。</li>
           <li>Kandev backend 准备 Task/Session/worktree，验证 profile、workflow、executor 与 base commit。</li>
           <li>启动唯一 turn；等待 ACP baseline、live model/mode 与 selector 连续两次一致后绑定 runtime attestation。REST 全量回读为权威，WebSocket 只加速轮询。</li>
           <li>若 final text 且 worktree clean，输出 <code>agent_response</code>，不创建 Candidate。</li>
@@ -906,7 +1080,7 @@
           <li>只发送一次 <code>session.stop(force:true)</code>，不 cancel 已完成 turn，也不重复 stop。</li>
           <li>只读等待 CANCELLED、Agent 停止、唯一 pinned turn、无后台活动和连续两次相同 Git 指纹。</li>
           <li>patch、manifest、provenance 与 seal receipt 写入 CAS/Output；任一步不确定即输出零 Candidate。</li>
-          <li>Promotion 前重新验证 freshness；缺少可信 CI 时仍为 HOLD，且不触碰 Git 托管。</li>
+          <li>Promotion 前权威重读 Conversation membership、source 与 digest；continuity、1000 条 quarantine 或完整性不确定时 fence 为 HOLD，且不触碰 Git 托管。</li>
         </ol>
       </article>
 
@@ -914,15 +1088,21 @@
         <h3>Fail-closed 不变量</h3>
         <ul class="rules">
           <li><strong>身份：</strong>LLM、用户名或消息文本不能声明 Actor；只信已认证 Mattermost user ID。</li>
+          <li><strong>可见性：</strong>Bot 频道成员关系与 allowlist 共同限制读取；可见消息不能授予操作者权限。</li>
+          <li><strong>正文：</strong>metadata index 不保存环境正文；新 Channel-aware Run 的 Bridge SQLite 行不保存触发 title/instruction，legacy 行、response/outbox 与 Kandev Prompt 是已声明副本。Token 不进入这些边界。</li>
+          <li><strong>上下文：</strong>采集不稳定、WS received/applied 序列缺口、解析/handler 失败、跨频道内容或摘要不一致时 sticky fail-closed；1000 条 quarantine 只隔离该批返回项并使 ready 503，当前尚非全局 Run admission gate。</li>
           <li><strong>Legacy action：</strong>只结算已存在的签名卡片；私有 Compose 回调与宿主 loopback 不对外暴露。</li>
           <li><strong>入口语义：</strong>模型决定回答或执行；Bridge 只按权威文本与 Git 事实分流，不能扩大权限。</li>
-          <li><strong>能力：</strong>Mattermost 与 Agents 不持有 Kandev PAT，不挂载 source/worktree。</li>
+          <li><strong>能力：</strong>Mattermost/Conversation 平面不持有 Kandev PAT，也不暴露 live channel；Coding Runtime 只获得绑定的隔离 worktree。</li>
           <li><strong>重放：</strong>相同 key/不同 bytes 是冲突；超时先回读，不盲目重复创建。</li>
+          <li><strong>恢复水位：</strong>Thread drain 用 binding consumed-through 过滤模型已消费 offer；outbox 只凭远端 Post ID 推进 committed cursor，任一水位都不能冒充另一水位。</li>
+          <li><strong>旧 CAS：</strong>旧 root fallback 缺少 reference proof 时逐对象失败关闭；每次实际失败的 receipt 使用固定 delete_failed，日志只报脱敏计数。</li>
+          <li><strong>GC 隔离：</strong>SQLite 持久保存删除失败次数、最近/下次尝试；2 小时指数退避、24 小时封顶。只把 expired 且 retry-due 的对象送入默认 100 条批次，重启后仍跳过未到期隔离项，同批 namespaced 对象可继续回收。</li>
           <li><strong>Runtime：</strong>turn 意图快照不能单独证明 provider 已切换模型；未收敛或 pin 后漂移均失败关闭。</li>
-          <li><strong>补偿：</strong>失败回复是 dead letter；编辑不重执行；1000 条上限时拒绝推进 cursor。</li>
+          <li><strong>补偿：</strong>失败回复是 dead letter；编辑不重执行；1000 条返回项隔离为 backfill、不唤醒、不推进 cursor，并使 ready 为 503。</li>
           <li><strong>Candidate：</strong>第二 turn、活动 Agent、Diff 截断、Git 漂移或 seal 不鲜活都会拒绝。</li>
           <li><strong>Evidence：</strong>Agent 自报结果不能满足 CI policy。</li>
-          <li><strong>Promotion：</strong>Context、Output、Evidence 或 Approval 任一绑定过期即 HOLD。</li>
+          <li><strong>Promotion：</strong>Context、Output、Evidence、Approval 或权威 Conversation 重验任一过期/不可验证即 HOLD。</li>
         </ul>
       </article>
     </section>
@@ -938,8 +1118,10 @@
             <tr><th>状态</th><th>权威系统</th><th>其他系统中的形式</th></tr>
           </thead>
           <tbody>
-            <tr><td><strong>用户、频道、Thread</strong></td><td>Mattermost</td><td>Bridge 保存 provider-qualified ID 映射</td></tr>
-            <tr><td><strong>Inbox、Run binding、legacy Draft</strong></td><td>Workflow Bridge</td><td>旧 Draft 只兼容已创建卡片，不再新增</td></tr>
+            <tr><td><strong>用户、频道、Thread、环境消息正文</strong></td><td>Mattermost</td><td>Metadata index 只保存 ID/revision/digest；新 Run trigger bodyless，legacy/outbox 与 Kandev Prompt 另有正文副本</td></tr>
+            <tr><td><strong>Agent registry、exact wake offers、cursor、lease</strong></td><td>Workflow Bridge</td><td>按 Agent 隔离；offers 形成 mandatory requests，成功回帖后 commit-through；历史 backfill 不触发模型</td></tr>
+            <tr><td><strong>Conversation Snapshot</strong></td><td>GameStudioFlow CAS</td><td>Context 保存 digest/URI/cutoff/policy；GC 只处理 namespaced local Conversation CAS</td></tr>
+            <tr><td><strong>Inbox、Run binding、legacy Draft</strong></td><td>Workflow Bridge</td><td>binding consumed-through 记录模型消费水位；旧 Draft 只兼容已创建卡片</td></tr>
             <tr><td><strong>Proposal、Context、Run</strong></td><td>Context Kernel</td><td>Mattermost Thread/status outbox；Kandev metadata 投影</td></tr>
             <tr><td><strong>Task、Session、turn、worktree</strong></td><td>Kandev</td><td>Kernel 保存不可变绑定和观察摘要</td></tr>
             <tr><td><strong>Candidate manifest</strong></td><td>GameStudioFlow CAS</td><td>Output 保存 digest 与内容寻址 URI</td></tr>
@@ -952,8 +1134,8 @@
     </section>
 
     <footer>
-      <span>Private Preview：@mention 启动统一 Kandev/Codex Agent Turn；Mattermost Agents 不是 runtime。</span>
-      <span><a href="mattermost-kandev-integration.md">实施规范</a> · <a href="architecture.md">总架构</a> · <a href="state-ownership.md">状态所有权</a></span>
+      <span>Private Preview：Coding Agent 已启用；Summary Runtime 在 hard read-only 得到证明前安全关闭。</span>
+      <span><a href="conversation-agent-architecture.md">Conversation 架构</a> · <a href="mattermost-kandev-integration.md">实施规范</a> · <a href="architecture.md">总架构</a> · <a href="state-ownership.md">状态所有权</a></span>
     </footer>
   </main>
 </body>

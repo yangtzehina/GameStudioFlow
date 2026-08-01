@@ -24,6 +24,9 @@ import type {
   KandevAgentProfileMcpConfig,
   KandevCapabilityStatus,
   KandevClientOptions,
+  KandevConnectionState,
+  KandevConnectionStateEvent,
+  KandevConnectionStateListener,
   KandevCumulativeDiff,
   KandevDiffFile,
   KandevDiffFileStatus,
@@ -2011,9 +2014,11 @@ export class KandevClient {
   readonly #webSocketFactory: KandevWebSocketFactory;
   readonly #pending = new Map<string, PendingRequest>();
   readonly #listeners = new Set<KandevNotificationListener>();
+  readonly #connectionListeners = new Set<KandevConnectionStateListener>();
 
   #socket: KandevWebSocketLike | undefined;
   #connectPromise: Promise<void> | undefined;
+  #connectionState: KandevConnectionState = "disconnected";
   #closed = false;
 
   constructor(options: KandevClientOptions) {
@@ -2052,6 +2057,8 @@ export class KandevClient {
       return this.#connectPromise;
     }
 
+    this.#emitConnectionState({ state: "connecting" });
+
     const url = new URL(this.#baseUrl);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     url.pathname = this.#webSocketPath;
@@ -2063,6 +2070,10 @@ export class KandevClient {
     try {
       socket = this.#webSocketFactory(url.toString());
     } catch (error) {
+      this.#emitConnectionState({
+        state: "disconnected",
+        reason: "Failed to create the Kandev WebSocket.",
+      });
       throw new KandevConnectionClosedError(
         "Failed to create the Kandev WebSocket.",
         undefined,
@@ -2077,6 +2088,10 @@ export class KandevClient {
         settled = true;
         this.#socket = undefined;
         socket.close(1000, "connect timeout");
+        this.#emitConnectionState({
+          state: "disconnected",
+          reason: "WebSocket connect timed out.",
+        });
         reject(
           new KandevTimeoutError(
             "WebSocket connect",
@@ -2097,6 +2112,7 @@ export class KandevClient {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        this.#emitConnectionState({ state: "connected" });
         resolve();
       };
       socket.onmessage = (event) => {
@@ -2104,6 +2120,10 @@ export class KandevClient {
       };
       socket.onerror = () => {
         if (!settled) {
+          this.#emitConnectionState({
+            state: "disconnected",
+            reason: "Kandev WebSocket failed before opening.",
+          });
           rejectConnect(
             new KandevConnectionClosedError(
               "Kandev WebSocket failed before opening.",
@@ -2111,9 +2131,21 @@ export class KandevClient {
           );
           return;
         }
-        this.#rejectPending(
-          new KandevConnectionClosedError("Kandev WebSocket reported an error."),
+        const error = new KandevConnectionClosedError(
+          "Kandev WebSocket reported an error.",
         );
+        if (this.#socket === socket) {
+          this.#socket = undefined;
+        }
+        this.#emitConnectionState({
+          state: "disconnected",
+          reason: error.message,
+        });
+        this.#rejectPending(error);
+        // WHATWG WebSocket clients may send only 1000 or application-defined
+        // 3000-4999 codes. 1011 is a peer-reported protocol status and Node's
+        // native implementation throws InvalidAccessError when sending it.
+        socket.close(4000, "websocket error");
       };
       socket.onclose = (event) => {
         const error = new KandevConnectionClosedError(
@@ -2126,6 +2158,13 @@ export class KandevClient {
         if (this.#socket === socket) {
           this.#socket = undefined;
         }
+        this.#emitConnectionState({
+          state: this.#closed ? "closed" : "disconnected",
+          ...(event.reason === undefined || event.reason.length === 0
+            ? {}
+            : { reason: event.reason }),
+          ...(event.code === undefined ? {} : { code: event.code }),
+        });
         this.#rejectPending(error);
       };
     });
@@ -2143,6 +2182,7 @@ export class KandevClient {
   close(reason = "client closed"): void {
     if (this.#closed) return;
     this.#closed = true;
+    this.#emitConnectionState({ state: "closed", reason });
     const socket = this.#socket;
     this.#socket = undefined;
     const error = new KandevConnectionClosedError(
@@ -2159,6 +2199,25 @@ export class KandevClient {
     return () => {
       this.#listeners.delete(listener);
     };
+  }
+
+  onConnectionState(listener: KandevConnectionStateListener): () => void {
+    this.#connectionListeners.add(listener);
+    return () => {
+      this.#connectionListeners.delete(listener);
+    };
+  }
+
+  #emitConnectionState(event: KandevConnectionStateEvent): void {
+    if (event.state === this.#connectionState) return;
+    this.#connectionState = event.state;
+    for (const listener of this.#connectionListeners) {
+      try {
+        listener(event);
+      } catch {
+        // Transport observers cannot break WebSocket lifecycle handling.
+      }
+    }
   }
 
   async negotiateAgent(

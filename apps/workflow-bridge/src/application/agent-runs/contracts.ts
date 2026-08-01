@@ -1,7 +1,27 @@
 import type {
+  ContentRef,
   OutputEnvelope,
   RunEnvelope,
 } from "@gamestudioflow/protocol";
+
+export const CONVERSATION_TRIGGER_REQUEST_SOURCE =
+  "conversation_trigger_v1" as const;
+
+/** Immutable conversation artifact and provenance bound before a Run starts. */
+export interface FrozenConversationContext {
+  readonly artifact: ContentRef;
+  readonly agentId: string;
+  readonly provider: "mattermost";
+  readonly channelId: string;
+  readonly threadId: string;
+  readonly triggerPostId: string;
+  /** Ordered wake requests merged into this Run; the trigger is the last one. */
+  readonly requestPostIds?: readonly string[];
+  readonly actorUserId: string;
+  /** Stable provider/local cutoff encoded by the Conversation subsystem. */
+  readonly cutoff: string;
+  readonly policyVersion: string;
+}
 
 /**
  * Runtime-neutral terminal result recorded by ContextKernel.
@@ -25,6 +45,14 @@ export interface WaitForAgentRunOutcomeOptions {
   readonly pollIntervalMs?: number;
 }
 
+/** Runtime availability gate used before any external launch side effect. */
+export interface ManagedAgentRuntimeAvailabilityPort {
+  waitUntilReady(options: {
+    readonly deadlineAt: string;
+    readonly signal?: AbortSignal;
+  }): Promise<void>;
+}
+
 /**
  * The common execution surface shared by Kandev-backed and local runtimes.
  * Backend-specific launch inputs and receipts remain explicit generic types;
@@ -46,6 +74,9 @@ export interface PrepareManagedAgentRunInput<TRepositoryTarget> {
   readonly repository: TRepositoryTarget;
   readonly title: string;
   readonly instruction: string;
+  readonly conversation?: FrozenConversationContext;
+  /** Publish a newer desired Context without creating or launching a Run. */
+  readonly supersede?: boolean;
 }
 
 export interface ManagedAgentRunLaunch<TRepositoryTarget> {
@@ -55,6 +86,7 @@ export interface ManagedAgentRunLaunch<TRepositoryTarget> {
   readonly repository: TRepositoryTarget;
   readonly title: string;
   readonly instruction: string;
+  readonly conversation?: FrozenConversationContext;
   readonly deadlineAt: string;
 }
 

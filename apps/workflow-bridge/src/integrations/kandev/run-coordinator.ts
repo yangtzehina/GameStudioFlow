@@ -2993,7 +2993,12 @@ export class KandevRunCoordinator implements AgentRunExecutionPort<
 
     const context = this.#kernel.contextForRun(run.runId);
     const baseCommit = expectedBaseCommit(context);
-    const prompt = buildPinnedRunPrompt(run, context, input.instruction);
+    const prompt = buildPinnedRunPrompt(
+      run,
+      context,
+      input.instruction,
+      (reference) => this.#artifacts.read(reference.digest, reference.kind),
+    );
     await this.#client.connect();
     const agent = await this.#client.negotiateAgent(run.agent.tool, {
       ...(input.agentProfileId === undefined

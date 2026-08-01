@@ -12,7 +12,9 @@ import {
 
 import type {
   AgentRunOutcome,
+  FrozenConversationContext,
   ManagedAgentRunBackendPort,
+  ManagedAgentRuntimeAvailabilityPort,
 } from "../../application/agent-runs/contracts.js";
 
 export type MattermostRunPhase =
@@ -26,6 +28,9 @@ export type MattermostRunPhase =
   | "failed";
 
 export type MattermostRunMode = "implementation" | "agent_request";
+export type MattermostRequestSource =
+  | "legacy_inline_v1"
+  | "conversation_trigger_v1";
 
 export interface MattermostCandidateSummary {
   readonly outputId: string;
@@ -54,14 +59,23 @@ export interface MattermostRunStatus {
   readonly candidate?: MattermostCandidateSummary;
   readonly response?: MattermostAgentResponse;
   readonly error?: string;
+  readonly conversation?: Readonly<{
+    readonly digest: Sha256Digest;
+    readonly cutoff: string;
+    readonly policyVersion: string;
+  }>;
 }
 
 export interface MattermostStoredRun extends MattermostRunStatus {
   readonly requestDigest: Sha256Digest;
-  readonly title: string;
-  readonly instruction: string;
+  readonly requestSource: MattermostRequestSource;
+  /** Present only on rows written by pre-Conversation deployments. */
+  readonly title?: string;
+  /** Present only on rows written by pre-Conversation deployments. */
+  readonly instruction?: string;
   readonly cancelRequested: boolean;
   readonly cancelReason?: string;
+  readonly frozenConversation?: FrozenConversationContext;
 }
 
 /**
@@ -88,6 +102,24 @@ function cloneStoredRun(record: MattermostStoredRun): MattermostStoredRun {
     ...(record.response === undefined
       ? {}
       : { response: { ...record.response } }),
+    ...(record.conversation === undefined
+      ? {}
+      : { conversation: { ...record.conversation } }),
+    ...(record.frozenConversation === undefined
+      ? {}
+      : {
+          frozenConversation: {
+            ...record.frozenConversation,
+            artifact: { ...record.frozenConversation.artifact },
+            ...(record.frozenConversation.requestPostIds === undefined
+              ? {}
+              : {
+                  requestPostIds: [
+                    ...record.frozenConversation.requestPostIds,
+                  ],
+                }),
+          },
+        }),
   };
 }
 
@@ -197,6 +229,10 @@ export interface MattermostRunServiceOptions {
   readonly store?: MattermostRunStore;
   readonly now?: () => Date;
   readonly schedule?: MattermostBackgroundScheduler;
+  /** Keep the persisted Run queued until transport readiness is established. */
+  readonly availability?: ManagedAgentRuntimeAvailabilityPort;
+  /** Production Mattermost must never fall back to body-bearing legacy rows. */
+  readonly requireFrozenConversation?: boolean;
 }
 
 export interface StartMattermostRunInput {
@@ -206,6 +242,7 @@ export interface StartMattermostRunInput {
   readonly title: string;
   readonly instruction: string;
   readonly mode?: MattermostRunMode;
+  readonly conversation?: FrozenConversationContext;
 }
 
 export interface StartMattermostRunReceipt {
@@ -352,6 +389,9 @@ function publicStatus(record: MattermostStoredRun): MattermostRunStatus {
       ? {}
       : { response: { ...record.response } }),
     ...(record.error === undefined ? {} : { error: record.error }),
+    ...(record.conversation === undefined
+      ? {}
+      : { conversation: { ...record.conversation } }),
   };
 }
 
@@ -380,11 +420,14 @@ export class MattermostRunService<TRepositoryTarget> {
   readonly #store: MattermostRunStore;
   readonly #now: () => Date;
   readonly #schedule: MattermostBackgroundScheduler;
+  readonly #availability: ManagedAgentRuntimeAvailabilityPort | undefined;
+  readonly #requireFrozenConversation: boolean;
   readonly #cancelInFlight = new Map<
     string,
     Promise<MattermostRunStatus>
   >();
   readonly #background = new Map<string, Promise<void>>();
+  readonly #availabilityWaits = new Map<string, AbortController>();
   #closing = false;
 
   constructor(
@@ -437,6 +480,8 @@ export class MattermostRunService<TRepositoryTarget> {
     this.#store = options.store ?? new InMemoryMattermostRunStore();
     this.#now = options.now ?? (() => new Date());
     this.#schedule = options.schedule ?? defaultSchedule;
+    this.#availability = options.availability;
+    this.#requireFrozenConversation = options.requireFrozenConversation ?? false;
     this.#recoverStoredRuns();
   }
 
@@ -448,6 +493,11 @@ export class MattermostRunService<TRepositoryTarget> {
     assertIdentifier(input.proposalId, "proposalId");
     assertText(input.title, "title");
     assertText(input.instruction, "instruction");
+    if (this.#requireFrozenConversation && input.conversation === undefined) {
+      throw new Error(
+        "Mattermost runs require a frozen Conversation Snapshot",
+      );
+    }
     const mode = input.mode ?? this.#defaultMode;
     if (mode !== "implementation" && mode !== "agent_request") {
       throw new Error(`Unsupported Mattermost run mode: ${String(mode)}`);
@@ -470,6 +520,7 @@ export class MattermostRunService<TRepositoryTarget> {
         taskKind: mode,
         timeoutMs: this.#timeoutMs,
         title: input.title,
+        conversation: input.conversation ?? null,
       }),
     );
     const replay = this.#store.getByPostId(input.postId);
@@ -500,6 +551,9 @@ export class MattermostRunService<TRepositoryTarget> {
         repository,
         title: input.title,
         instruction: input.instruction,
+        ...(input.conversation === undefined
+          ? {}
+          : { conversation: input.conversation }),
       });
       started = this.#kernel.startRunOnce(
         input.proposalId,
@@ -525,8 +579,22 @@ export class MattermostRunService<TRepositoryTarget> {
       proposalId: run.proposalId,
       repoAlias: input.repoAlias,
       mode,
-      title: input.title,
-      instruction: input.instruction,
+      requestSource: input.conversation === undefined
+        ? "legacy_inline_v1"
+        : "conversation_trigger_v1",
+      ...(input.conversation === undefined
+        ? { title: input.title, instruction: input.instruction }
+        : {}),
+      ...(input.conversation === undefined
+        ? {}
+        : {
+            frozenConversation: input.conversation,
+            conversation: {
+              digest: input.conversation.artifact.digest,
+              cutoff: input.conversation.cutoff,
+              policyVersion: input.conversation.policyVersion,
+            },
+          }),
       phase: "queued",
       cancelRequested: false,
       createdAt: run.createdAt,
@@ -552,6 +620,53 @@ export class MattermostRunService<TRepositoryTarget> {
   async status(runId: string): Promise<MattermostRunStatus> {
     assertIdentifier(runId, "runId");
     return publicStatus(this.#syncOutcome(runId));
+  }
+
+  /** Publish a newer desired conversation Context without mutating the Run. */
+  supersedeConversation(
+    runId: string,
+    conversation: FrozenConversationContext,
+  ): void {
+    const record = this.#requireRun(runId);
+    if (record.frozenConversation === undefined) return;
+    if (record.frozenConversation.artifact.digest === conversation.artifact.digest) {
+      return;
+    }
+    const repository = this.#repositories.get(record.repoAlias);
+    if (repository === undefined) {
+      throw new MattermostRepositoryAliasError(record.repoAlias);
+    }
+    this.#runtime.prepare({
+      proposalId: record.proposalId,
+      repositoryAlias: record.repoAlias,
+      repository,
+      ...this.#storedRequest(record),
+      conversation,
+      supersede: true,
+    });
+  }
+
+  /**
+   * Fail-closed freshness fence used before a newer transcript can be safely
+   * recaptured (for example, immediately after a delete event).
+   */
+  supersedeConversationCutoff(runId: string, cutoff: string): void {
+    if (cutoff.trim() === "") throw new Error("conversation cutoff must not be empty");
+    const record = this.#requireRun(runId);
+    const current = record.frozenConversation;
+    if (current === undefined || current.cutoff === cutoff) return;
+    const repository = this.#repositories.get(record.repoAlias);
+    if (repository === undefined) {
+      throw new MattermostRepositoryAliasError(record.repoAlias);
+    }
+    this.#runtime.prepare({
+      proposalId: record.proposalId,
+      repositoryAlias: record.repoAlias,
+      repository,
+      ...this.#storedRequest(record),
+      conversation: { ...current, artifact: { ...current.artifact }, cutoff },
+      supersede: true,
+    });
   }
 
   async shutdown(reason = "workflow_bridge_shutdown"): Promise<void> {
@@ -607,6 +722,7 @@ export class MattermostRunService<TRepositoryTarget> {
       return Promise.resolve(publicStatus(current));
     }
     if (current.phase === "queued") {
+      this.#availabilityWaits.get(runId)?.abort();
       const cancelled = this.#store.update(runId, (record) => ({
         ...record,
         phase: "cancelled",
@@ -696,6 +812,26 @@ export class MattermostRunService<TRepositoryTarget> {
     input: StartMattermostRunInput,
     deadlineAt: string,
   ): Promise<void> {
+    const queued = this.#requireRun(run.runId);
+    if (queued.phase === "queued" && this.#availability !== undefined) {
+      const controller = new AbortController();
+      this.#availabilityWaits.set(run.runId, controller);
+      try {
+        await this.#availability.waitUntilReady({
+          deadlineAt,
+          signal: controller.signal,
+        });
+      } catch (error) {
+        const current = this.#requireRun(run.runId);
+        if (current.cancelRequested || current.phase === "cancelled") return;
+        this.#fail(run.runId, error);
+        return;
+      } finally {
+        if (this.#availabilityWaits.get(run.runId) === controller) {
+          this.#availabilityWaits.delete(run.runId);
+        }
+      }
+    }
     const beforeStart = this.#requireRun(run.runId);
     const starting = beforeStart.phase === "queued"
       ? this.#store.update(run.runId, (record) => {
@@ -725,6 +861,9 @@ export class MattermostRunService<TRepositoryTarget> {
         repository,
         title: input.title,
         instruction: input.instruction,
+        ...(input.conversation === undefined
+          ? {}
+          : { conversation: input.conversation }),
         deadlineAt,
       });
       launchReturned = true;
@@ -1071,9 +1210,11 @@ export class MattermostRunService<TRepositoryTarget> {
             postId: record.postId,
             proposalId: record.proposalId,
             repoAlias: record.repoAlias,
-            title: record.title,
-            instruction: record.instruction,
+            ...this.#storedRequest(record),
             mode: record.mode,
+            ...(record.frozenConversation === undefined
+              ? {}
+              : { conversation: record.frozenConversation }),
           },
           record.deadlineAt,
         );
@@ -1081,5 +1222,40 @@ export class MattermostRunService<TRepositoryTarget> {
         this.#fail(record.runId, error);
       }
     }
+  }
+
+  #storedRequest(record: MattermostStoredRun): {
+    readonly title: string;
+    readonly instruction: string;
+  } {
+    if (record.requestSource === "conversation_trigger_v1") {
+      if (
+        record.frozenConversation === undefined ||
+        record.title !== undefined ||
+        record.instruction !== undefined
+      ) {
+        throw new Error(
+          "Conversation-trigger Run has an invalid bodyless recovery record",
+        );
+      }
+      return {
+        title: "Mattermost coding request",
+        instruction: "[resolved from frozen Mattermost conversation]",
+      };
+    }
+    if (record.requestSource !== "legacy_inline_v1") {
+      throw new Error(
+        `Unsupported Mattermost request source: ${String(record.requestSource)}`,
+      );
+    }
+    if (
+      record.title === undefined ||
+      record.title.trim() === "" ||
+      record.instruction === undefined ||
+      record.instruction.trim() === ""
+    ) {
+      throw new Error("Legacy run lacks recoverable prompt bytes");
+    }
+    return { title: record.title, instruction: record.instruction };
   }
 }

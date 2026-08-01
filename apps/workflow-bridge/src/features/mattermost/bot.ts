@@ -19,6 +19,7 @@ import type {
   MattermostRunMode,
   MattermostRunStatus,
 } from "./run-service.js";
+import type { FrozenConversationContext } from "../../application/agent-runs/contracts.js";
 import type { MattermostBotConfig } from "./config.js";
 import {
   parseMattermostCommand,
@@ -26,9 +27,16 @@ import {
 } from "./command-parser.js";
 import {
   type MattermostBotClient,
+  type MattermostConversationClient,
   type MattermostPost,
+  type MattermostPostEvent,
   type MattermostPostedEvent,
 } from "./client.js";
+import {
+  MattermostPendingRevisionConflictError,
+  type MattermostConversationIngress,
+  type MattermostPendingConversationWake,
+} from "./conversation-control.js";
 import type { NaturalLanguageRunRouter } from "./natural-language-parser.js";
 import {
   MattermostIntegrationStore,
@@ -50,6 +58,42 @@ export interface MattermostRunApplication {
   cancel(runId: string, reason?: string): Promise<MattermostRunStatus>;
   approve(input: ApproveMattermostRunInput): Promise<MattermostApprovalReceipt>;
   promote(input: PromoteMattermostRunInput): Promise<PromotionDecision>;
+  supersedeConversation?(
+    runId: string,
+    conversation: FrozenConversationContext,
+  ): void;
+  supersedeConversationCutoff?(runId: string, cutoff: string): void;
+}
+
+export interface MattermostConversationApplication {
+  ingest(
+    event: MattermostPostEvent,
+    origin: "live" | "backfill",
+  ): Promise<MattermostConversationIngress>;
+  offer(
+    ingress: Extract<MattermostConversationIngress, { readonly action: "wake" }>,
+  ): void;
+  capture(
+    ingress: Extract<MattermostConversationIngress, { readonly action: "wake" }>,
+  ): Promise<FrozenConversationContext>;
+  verifyCurrent?(conversation: FrozenConversationContext): Promise<void>;
+  renewRetention?(conversation: FrozenConversationContext): void;
+  commitCursor(input: {
+    readonly consumerId: string;
+    readonly provider: string;
+    readonly channelId: string;
+    readonly sequence: number;
+  }): void;
+  pending(
+    channelId: string,
+    rootId: string,
+    afterConsumedSequence?: number,
+  ): MattermostPendingConversationWake | undefined;
+  resumePending(
+    pending: MattermostPendingConversationWake,
+    posts: readonly MattermostPost[],
+  ): Extract<MattermostConversationIngress, { readonly action: "wake" }>;
+  releaseThread(channelId: string, rootId: string): boolean;
 }
 
 interface MattermostActionRequest {
@@ -103,6 +147,24 @@ function rootPostId(post: MattermostPost): string {
   return post.root_id === "" ? post.id : post.root_id;
 }
 
+/** Reconstruct the current revision kind returned by a REST history scan. */
+function postEventFromCurrentState(post: MattermostPost): MattermostPostEvent {
+  if ((post.delete_at ?? 0) > 0) return { event: "post_deleted", post };
+  if ((post.edit_at ?? 0) > post.create_at) {
+    return { event: "post_edited", post };
+  }
+  return { event: "posted", post };
+}
+
+function isConversationClient(
+  client: MattermostBotClient,
+): client is MattermostConversationClient {
+  return "findOwnPostByIdempotencyKey" in client &&
+    typeof client.findOwnPostByIdempotencyKey === "function" &&
+    "getChannelMember" in client &&
+    typeof client.getChannelMember === "function";
+}
+
 function phaseToBindingState(phase: MattermostRunStatus["phase"]): MattermostBindingState {
   switch (phase) {
     case "queued":
@@ -129,6 +191,21 @@ const TERMINAL_BINDING_STATES = new Set<MattermostBindingState>([
   "failed",
   "cancelled",
 ]);
+
+const ACTIVE_BINDING_STATES: readonly MattermostBindingState[] = [
+  "queued",
+  "launching",
+  "running",
+];
+
+function isRunRequest(
+  command: Exclude<MattermostCommandParseResult, { readonly kind: "ignored" }>,
+): command is Extract<
+  MattermostCommandParseResult,
+  { readonly kind: "run" | "run_natural_language" }
+> {
+  return command.kind === "run" || command.kind === "run_natural_language";
+}
 
 function safeAgentResponse(value: string, maximumLength = 14_000): string {
   const withoutMassMentions = value.replace(
@@ -191,6 +268,7 @@ function helpMessage(botUsername: string, aliases: readonly string[]): string {
     "GameStudioFlow Kandev Agent 命令：",
     `- \`@${botUsername} run <repo> <instruction>\``,
     `- \`@${botUsername} status|cancel|candidate|approve|promote <run_id>\``,
+    `- \`@${botUsername} stop\`（结束当前 Thread 的 24 小时参与租约）`,
     `- 自然语言：\`@${botUsername} <问题或需求>\`（Codex 判断直接回答或产出代码）`,
     `允许的仓库别名：${aliases.map((alias) => `\`${alias}\``).join(", ")}`,
     "显式 `run` 始终按代码实现执行；自然 mention 由 Codex 在同一 Run 内判断结果类型。",
@@ -204,6 +282,7 @@ export class MattermostAgentBot {
   readonly #store: MattermostIntegrationStore;
   readonly #runs: MattermostRunApplication;
   readonly #runRouter: NaturalLanguageRunRouter;
+  readonly #conversation: MattermostConversationApplication | undefined;
   readonly #allowedUsers: ReadonlySet<string>;
   readonly #allowedChannels: ReadonlySet<string>;
   readonly #aliases: readonly string[];
@@ -215,7 +294,10 @@ export class MattermostAgentBot {
   #reconciling = false;
   #backfilling = false;
   #closing = false;
+  #started = false;
+  readonly #incompleteSweepChannels = new Set<string>();
   readonly #inbound = new Set<Promise<unknown>>();
+  #conversationTail: Promise<void> = Promise.resolve();
 
   constructor(
     config: MattermostBotConfig,
@@ -223,23 +305,38 @@ export class MattermostAgentBot {
     store: MattermostIntegrationStore,
     runs: MattermostRunApplication,
     runRouter: NaturalLanguageRunRouter,
+    conversation?: MattermostConversationApplication,
   ) {
     this.#config = config;
     this.#client = client;
     this.#store = store;
     this.#runs = runs;
     this.#runRouter = runRouter;
+    this.#conversation = conversation;
     this.#allowedUsers = new Set(config.allowedUserIds);
     this.#allowedChannels = new Set(config.allowedChannelIds);
     this.#aliases = config.repositories.map((repository) => repository.alias);
   }
 
   async start(): Promise<void> {
-    const user = await this.#client.start((event) =>
-      this.#trackInbound(async () => {
-        await this.#onPosted(event);
-      })
-    );
+    this.#started = false;
+    this.#closing = false;
+    if (this.#conversation !== undefined && !isConversationClient(this.#client)) {
+      throw new Error("Channel-aware Mattermost requires the conversation client");
+    }
+    const user = this.#conversation === undefined
+      ? await this.#client.start((event) =>
+          this.#trackInbound(async () => {
+            await this.#onPosted(event);
+          })
+        )
+      : await (this.#client as MattermostConversationClient).startEvents((event) =>
+          this.#trackInbound(async () => {
+            await this.#serializeConversation(() =>
+              this.#onConversationEvent(event, "live")
+            );
+          })
+        );
     if (user.username.toLowerCase() !== this.#config.username.toLowerCase()) {
       this.#client.close();
       throw new Error(
@@ -247,6 +344,19 @@ export class MattermostAgentBot {
       );
     }
     this.#botUserId = user.id;
+    if (this.#conversation !== undefined) {
+      try {
+        await this.#initialConversationBackfill();
+      } catch (error) {
+        // Historical discovery never wakes the Agent. A failed bounded pass is
+        // logged and can be retried lazily without claiming missing history is
+        // present in a Snapshot.
+        console.warn(JSON.stringify({
+          event: "mattermost_initial_conversation_backfill_failed",
+          message: error instanceof Error ? error.message : String(error),
+        }));
+      }
+    }
     for (const channelId of this.#allowedChannels) {
       if (this.#store.channelCursor(channelId) === undefined) {
         this.#store.advanceChannelCursor(channelId, Date.now());
@@ -264,10 +374,23 @@ export class MattermostAgentBot {
     await this.flushOutbox();
     await this.reconcileRuns();
     await this.backfillPosts();
+    this.#started = true;
+  }
+
+  /** Fail-closed health for channel-aware delivery and recovery. */
+  conversationReady(): boolean {
+    if (!this.#started || this.#closing) return false;
+    if (this.#conversation === undefined) return true;
+    if (this.#incompleteSweepChannels.size > 0) return false;
+    if (!isConversationClient(this.#client)) return false;
+    const events = this.#client.conversationEventsHealth?.();
+    return events === undefined ||
+      (events.authenticated && events.continuous);
   }
 
   close(): void {
     this.#closing = true;
+    this.#started = false;
     if (this.#outboxTimer !== undefined) clearInterval(this.#outboxTimer);
     if (this.#reconcileTimer !== undefined) clearInterval(this.#reconcileTimer);
     if (this.#backfillTimer !== undefined) clearInterval(this.#backfillTimer);
@@ -381,20 +504,71 @@ export class MattermostAgentBot {
     if (this.#closing || this.#flushing) return;
     this.#flushing = true;
     try {
-      for (const item of this.#store.pendingOutbox()) {
+      for (;;) {
+        const claim = this.#store.claimNextOutbox();
+        if (claim === undefined) break;
+        const item = claim.item;
         try {
-          const posted = await this.#client.createPost({
-            channelId: item.channelId,
-            rootId: item.rootPostId,
-            message: item.message,
-            ...(item.props === undefined ? {} : { props: item.props }),
-          });
-          this.#store.markOutboxDelivered(item.id, posted.id);
+          // Fresh claims take the fast path. Only a retry or an expired claim
+          // can represent an unknown POST result and therefore pays for the
+          // canonical Thread reconciliation scan.
+          const reconciled = claim.reconcileFirst &&
+              isConversationClient(this.#client)
+            ? await this.#client.findOwnPostByIdempotencyKey({
+                channelId: item.channelId,
+                threadId: item.rootPostId,
+                idempotencyKey: item.idempotencyKey,
+              })
+            : undefined;
+          const posted = reconciled ?? await this.#client.createPost({
+              channelId: item.channelId,
+              rootId: item.rootPostId,
+              message: item.message,
+              ...(item.props === undefined ? {} : { props: item.props }),
+              idempotencyKey: item.idempotencyKey,
+            });
+          if (item.cursorCommit !== undefined) {
+            if (this.#conversation === undefined) {
+              throw new Error("Conversation cursor commit has no control plane");
+            }
+            this.#conversation.commitCursor(item.cursorCommit);
+          }
+          this.#store.completeOutboxClaim(claim.claimId, posted.id);
         } catch (error) {
-          this.#store.markOutboxFailed(
-            item.id,
+          if (isConversationClient(this.#client)) {
+            try {
+              const existing = await this.#client.findOwnPostByIdempotencyKey({
+                channelId: item.channelId,
+                threadId: item.rootPostId,
+                idempotencyKey: item.idempotencyKey,
+              });
+              if (existing !== undefined) {
+                if (item.cursorCommit !== undefined) {
+                  if (this.#conversation === undefined) {
+                    throw new Error("Conversation cursor commit has no control plane");
+                  }
+                  this.#conversation.commitCursor(item.cursorCommit);
+                }
+                this.#store.completeOutboxClaim(claim.claimId, existing.id);
+                continue;
+              }
+            } catch (reconcileError) {
+              console.warn(JSON.stringify({
+                event: "mattermost_outbox_reconcile_failed",
+                message: reconcileError instanceof Error
+                  ? reconcileError.message
+                  : String(reconcileError),
+                outbox_id: item.id,
+              }));
+            }
+          }
+          this.#store.failOutboxClaim(
+            claim.claimId,
             error instanceof Error ? error.message : String(error),
           );
+          // Keep the durable outbox totally ordered. A later cursor-bearing
+          // reply must not commit across this unconfirmed predecessor.
+          break;
         }
       }
     } finally {
@@ -417,6 +591,20 @@ export class MattermostAgentBot {
             output?.resultDigest !== binding.outputDigest ||
             response !== binding.response ||
             status.error !== binding.error;
+          if (
+            TERMINAL_BINDING_STATES.has(next) &&
+            !TERMINAL_BINDING_STATES.has(binding.state) &&
+            binding.conversationDigest !== undefined
+          ) {
+            const frozen = this.#conversationFromBinding(binding);
+            if (
+              frozen === undefined ||
+              this.#conversation?.renewRetention === undefined
+            ) {
+              throw new Error("Conversation retention renewal is unavailable");
+            }
+            this.#conversation.renewRetention(frozen);
+          }
           const updated = changed
             ? this.#store.updateBinding(binding.runId, next, {
               ...(output === undefined
@@ -429,8 +617,20 @@ export class MattermostAgentBot {
               ...(status.error === undefined ? {} : { error: status.error }),
             })
             : binding;
+          if (
+            next === "candidate_ready" &&
+            binding.state !== "candidate_ready" &&
+            updated.conversationDigest !== undefined
+          ) {
+            await this.#verifyConversationOrFence(updated);
+          }
           if (changed || TERMINAL_BINDING_STATES.has(next)) {
             this.#enqueueStatusUpdate(updated, status);
+          }
+          if (TERMINAL_BINDING_STATES.has(next)) {
+            await this.#serializeConversation(() =>
+              this.#drainPendingThread(updated)
+            );
           }
         } catch (error) {
           console.warn(JSON.stringify({
@@ -444,6 +644,89 @@ export class MattermostAgentBot {
     } finally {
       this.#reconciling = false;
     }
+  }
+
+  async #drainPendingThread(binding: MattermostRunBinding): Promise<void> {
+    const client = this.#client;
+    if (
+      this.#conversation === undefined ||
+      !isConversationClient(client)
+    ) return;
+    const threadBindings = this.#store.listBindingsForThread({
+      agentId: binding.agentId,
+      channelId: binding.channelId,
+      rootPostId: binding.rootPostId,
+    });
+    if (threadBindings.some((item) => ACTIVE_BINDING_STATES.includes(item.state))) {
+      return;
+    }
+    const consumedThroughSequence = threadBindings.reduce(
+      (maximum, item) => Math.max(
+        maximum,
+        item.conversationConsumedThroughSequence ?? 0,
+      ),
+      0,
+    );
+    const pending = this.#conversation.pending(
+      binding.channelId,
+      binding.rootPostId,
+      consumedThroughSequence,
+    );
+    if (pending === undefined) return;
+    if (pending.invalidatedBy !== undefined) {
+      this.#deadLetterPending(pending);
+      return;
+    }
+    const posts = await Promise.all(
+      pending.requests.map((request) => client.getPost(request.messageId)),
+    );
+    if (posts.some((post) => !this.#isAuthorized(post.user_id, post.channel_id))) {
+      throw new Error("Pending Mattermost wake is no longer authorized");
+    }
+    let ingress: Extract<
+      MattermostConversationIngress,
+      { readonly action: "wake" }
+    >;
+    try {
+      ingress = this.#conversation.resumePending(pending, posts);
+    } catch (error) {
+      if (error instanceof MattermostPendingRevisionConflictError) {
+        this.#deadLetterPending(pending);
+        return;
+      }
+      throw error;
+    }
+    const post = ingress.post;
+    const parsed = parseMattermostCommand(post.message, this.#config.username);
+    const effective = parsed.kind === "ignored"
+      ? {
+          kind: "run_natural_language" as const,
+          instruction: post.message,
+        }
+      : parsed;
+    if (!isRunRequest(effective)) {
+      throw new Error("Pending Mattermost wake no longer contains a run request");
+    }
+    const frozen = await this.#conversation.capture(ingress);
+    await this.#dispatch(post, effective, frozen, ingress);
+  }
+
+  #deadLetterPending(pending: MattermostPendingConversationWake): void {
+    this.#store.enqueueOutbox({
+      idempotencyKey:
+        `pending-invalidated:${pending.messageId}:${pending.sequence}`,
+      channelId: pending.channelId,
+      rootPostId: pending.threadId,
+      message: pending.invalidatedBy === "attachment"
+        ? "待处理消息含附件；当前编码 Agent 不读取附件正文，本次未执行。请改为纯文本后重新 mention。"
+        : "待处理消息在进入 Agent 前已被编辑或删除，本次未执行；请重新 mention 提交当前版本。",
+      cursorCommit: {
+        consumerId: pending.consumerId,
+        provider: "mattermost",
+        channelId: pending.channelId,
+        sequence: pending.sequence,
+      },
+    });
   }
 
   async backfillPosts(): Promise<void> {
@@ -463,14 +746,29 @@ export class MattermostAgentBot {
             channelId,
             Math.max(0, since - 1),
           );
+          if (!sweep.complete) {
+            // The since endpoint has a fixed 1000-row ceiling and no cursor
+            // for the remainder. Quarantine what it returned as historical
+            // metadata so an incomplete page can never wake an Agent.
+            this.#incompleteSweepChannels.add(channelId);
+          }
           let complete = true;
           for (const post of sweep.posts) {
-            if (!(await this.#onPosted({ event: "posted", post }))) {
+            const handled = this.#conversation === undefined
+              ? await this.#onPosted({ event: "posted", post })
+              : await this.#serializeConversation(
+                  () => this.#onConversationEvent(
+                    postEventFromCurrentState(post),
+                    sweep.complete ? "live" : "backfill",
+                  ),
+                );
+            if (!handled) {
               complete = false;
             }
           }
           if (complete && sweep.complete) {
             this.#store.advanceChannelCursor(channelId, sweepStartedAt);
+            this.#incompleteSweepChannels.delete(channelId);
           } else if (!sweep.complete) {
             console.warn(JSON.stringify({
               channel_id: channelId,
@@ -480,6 +778,7 @@ export class MattermostAgentBot {
             }));
           }
         } catch (error) {
+          this.#incompleteSweepChannels.add(channelId);
           console.warn(JSON.stringify({
             channel_id: channelId,
             event: "mattermost_backfill_failed",
@@ -492,10 +791,151 @@ export class MattermostAgentBot {
     }
   }
 
-  async #onPosted(event: MattermostPostedEvent): Promise<boolean> {
+  async #initialConversationBackfill(): Promise<void> {
+    if (
+      this.#conversation === undefined ||
+      !isConversationClient(this.#client)
+    ) return;
+    const cutoff = Date.now() - this.#config.initialBackfillDays * 86_400_000;
+    channelBackfill: for (const channelId of this.#allowedChannels) {
+      const seen = new Set<string>();
+      let indexed = 0;
+      for (let page = 0; indexed < this.#config.initialBackfillMaxPosts; page += 1) {
+        const result = await this.#client.channelPostsPage(channelId, {
+          page,
+          perPage: Math.min(
+            200,
+            this.#config.initialBackfillMaxPosts - indexed,
+          ),
+        });
+        const fresh = result.posts.filter((post) => !seen.has(post.id));
+        if (result.hasNext && fresh.length === 0) {
+          throw new Error("Mattermost initial backfill pagination did not advance");
+        }
+        for (const post of fresh) {
+          seen.add(post.id);
+          if (post.create_at < cutoff) continue channelBackfill;
+          await this.#serializeConversation(() =>
+            this.#conversation?.ingest(
+              postEventFromCurrentState(post),
+              "backfill",
+            ) ?? Promise.resolve({ action: "outside_allowlist" as const })
+          );
+          indexed += 1;
+          if (indexed >= this.#config.initialBackfillMaxPosts) break;
+        }
+        if (!result.hasNext) break;
+      }
+    }
+  }
+
+  async #onConversationEvent(
+    event: MattermostPostEvent,
+    origin: "live" | "backfill",
+  ): Promise<boolean> {
+    const conversation = this.#conversation;
+    if (conversation === undefined) {
+      return event.event === "posted" ? this.#onPosted(event) : true;
+    }
+    const transport = isConversationClient(this.#client)
+      ? this.#client.conversationEventsHealth?.()
+      : undefined;
+    const safeOrigin = origin === "live" && transport !== undefined &&
+        !transport.continuous
+      ? "backfill"
+      : origin;
+    const ingress = await conversation.ingest(event, safeOrigin);
+    if (ingress.action === "outside_allowlist") return true;
+
+    // Historical discovery is visibility-only. It must never wake an Agent or
+    // invalidate a Candidate that was captured from a later live cutoff.
+    if (safeOrigin === "backfill") return true;
+
+    const parsed = event.event === "posted"
+      ? parseMattermostCommand(event.post.message, this.#config.username)
+      : undefined;
+    const affectsAgentContext = event.event !== "posted" ||
+      parsed?.kind === "ignored" ||
+      parsed?.kind === "run" ||
+      parsed?.kind === "run_natural_language";
+    // Transport replies from this Bot are visible to later snapshots, but they
+    // cannot invalidate the very Run whose acknowledgement/result they carry.
+    // Likewise, control commands (status/approve/promote/etc.) operate on a
+    // frozen Run and are not new model input for that Run.
+    if (
+      ingress.contextChanged &&
+      event.post.user_id !== this.#botUserId &&
+      affectsAgentContext
+    ) {
+      this.#fenceConversationFreshness(
+        event.post.channel_id,
+        ingress.threadId,
+        ingress.receipt.event.sourceCursor,
+      );
+    }
+    if (event.event !== "posted") return true;
+
+    if (ingress.action !== "wake") {
+      // An unauthorized mention still receives a deterministic denial, while
+      // ordinary ambient messages remain index-only and silent.
+      const indexedCommand = parsed ?? parseMattermostCommand(
+        event.post.message,
+        this.#config.username,
+      );
+      return indexedCommand.kind === "ignored"
+        ? true
+        : this.#onPosted(event, indexedCommand);
+    }
+    const wakeCommand = parsed ?? parseMattermostCommand(
+      event.post.message,
+      this.#config.username,
+    );
+    const effective = wakeCommand.kind === "ignored"
+      ? {
+          kind: "run_natural_language" as const,
+          instruction: event.post.message,
+        }
+      : wakeCommand;
+    return this.#onPosted(event, effective, ingress);
+  }
+
+  #fenceConversationFreshness(
+    channelId: string,
+    rootId: string,
+    cutoff: string,
+  ): void {
+    if (this.#runs.supersedeConversationCutoff === undefined) {
+      throw new Error("Conversation freshness backend is unavailable");
+    }
+    for (const binding of this.#store.listBindingsForThread({
+      agentId: this.#config.agentId,
+      channelId,
+      rootPostId: rootId,
+    })) {
+      if (
+        binding.conversationCutoff !== undefined &&
+        binding.conversationCutoff !== cutoff
+      ) {
+        this.#runs.supersedeConversationCutoff(binding.runId, cutoff);
+      }
+    }
+  }
+
+  async #onPosted(
+    event: MattermostPostedEvent,
+    parsedOverride?: Exclude<
+      MattermostCommandParseResult,
+      { readonly kind: "ignored" }
+    >,
+    conversationIngress?: Extract<
+      MattermostConversationIngress,
+      { readonly action: "wake" }
+    >,
+  ): Promise<boolean> {
     const post = event.post;
     if (post.user_id === this.#botUserId) return true;
-    const parsed = parseMattermostCommand(post.message, this.#config.username);
+    const parsed = parsedOverride ??
+      parseMattermostCommand(post.message, this.#config.username);
     if (parsed.kind === "ignored") return true;
     const digest = sha256Digest({
       channel_id: post.channel_id,
@@ -522,9 +962,35 @@ export class MattermostAgentBot {
       throw error;
     }
 
+    let offeredIngress: typeof conversationIngress;
+    let pendingBehindActiveRun = false;
     try {
       if (!this.#isAuthorized(post.user_id, post.channel_id)) {
         this.#reply(post, `你没有使用 @${this.#config.username} 的权限。`, "denied");
+      } else if (
+        conversationIngress !== undefined &&
+        this.#conversation !== undefined &&
+        isRunRequest(parsed)
+      ) {
+        this.#conversation.offer(conversationIngress);
+        offeredIngress = conversationIngress;
+        const active = this.#store.listBindingsForThread({
+          agentId: this.#config.agentId,
+          channelId: post.channel_id,
+          rootPostId: conversationIngress.threadId,
+          states: ACTIVE_BINDING_STATES,
+        });
+        if (active.length > 0) {
+          pendingBehindActiveRun = true;
+          this.#reply(
+            post,
+            "已记录到当前 Thread；正在运行的 Agent 结束后会合并为下一次独立 Run。",
+            "pending",
+          );
+        } else {
+          const frozen = await this.#conversation.capture(conversationIngress);
+          await this.#dispatch(post, parsed, frozen, conversationIngress);
+        }
       } else {
         await this.#dispatch(post, parsed);
       }
@@ -536,6 +1002,8 @@ export class MattermostAgentBot {
         post,
         `请求失败：${safeMarkdownCode(message, 800)}`,
         "failed",
+        undefined,
+        pendingBehindActiveRun ? undefined : offeredIngress,
       );
     }
     await this.flushOutbox();
@@ -556,14 +1024,48 @@ export class MattermostAgentBot {
     }
   }
 
+  /**
+   * One durable Bot identity consumes conversation events in a single order.
+   * This closes the check-then-start race for the per-Thread single-Run rule
+   * while leaving unrelated HTTP action handling independent.
+   */
+  #serializeConversation<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.#conversationTail.then(operation);
+    this.#conversationTail = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
+
   async #dispatch(
     post: MattermostPost,
     command: Exclude<MattermostCommandParseResult, { readonly kind: "ignored" }>,
+    conversation?: FrozenConversationContext,
+    conversationIngress?: Extract<
+      MattermostConversationIngress,
+      { readonly action: "wake" }
+    >,
   ): Promise<void> {
     switch (command.kind) {
       case "help":
         this.#reply(post, helpMessage(this.#config.username, this.#aliases), "help");
         return;
+      case "stop_thread": {
+        const rootId = rootPostId(post);
+        const released = this.#conversation?.releaseThread(
+          post.channel_id,
+          rootId,
+        ) ?? false;
+        this.#reply(
+          post,
+          released
+            ? "当前 Thread 的 Agent 参与租约已结束；下次需要重新 mention。"
+            : "当前 Thread 没有活动的 Agent 参与租约。",
+          "stop",
+        );
+        return;
+      }
       case "invalid":
         this.#reply(
           post,
@@ -572,10 +1074,21 @@ export class MattermostAgentBot {
         );
         return;
       case "run":
-        await this.#startDirect(post, command.repoAlias, command.instruction);
+        await this.#startDirect(
+          post,
+          command.repoAlias,
+          command.instruction,
+          conversation,
+          conversationIngress,
+        );
         return;
       case "run_natural_language":
-        await this.#startNaturalLanguage(post, command.instruction);
+        await this.#startNaturalLanguage(
+          post,
+          command.instruction,
+          conversation,
+          conversationIngress,
+        );
         return;
       case "status": {
         const binding = this.#visibleBinding(command.runId, post.channel_id);
@@ -634,6 +1147,7 @@ export class MattermostAgentBot {
       }
       case "promote": {
         const binding = this.#visibleBinding(command.runId, post.channel_id);
+        await this.#verifyConversationOrFence(binding);
         const decision = await this.#runs.promote({
           runId: binding.runId,
           idempotencyKey: `mattermost:${post.id}:promote:${binding.runId}`,
@@ -643,10 +1157,82 @@ export class MattermostAgentBot {
     }
   }
 
+  async #verifyConversationOrFence(
+    binding: MattermostRunBinding,
+  ): Promise<boolean> {
+    if (binding.conversationDigest === undefined) return true;
+    const fence = (): void => {
+      if (this.#runs.supersedeConversationCutoff === undefined) {
+        throw new Error("Conversation freshness backend is unavailable");
+      }
+      this.#runs.supersedeConversationCutoff(
+        binding.runId,
+        `unverified:${binding.conversationDigest}`,
+      );
+    };
+    if (
+      this.#conversation === undefined ||
+      this.#conversation.verifyCurrent === undefined ||
+      binding.conversationCutoff === undefined ||
+      binding.conversationPolicyVersion === undefined ||
+      !this.conversationReady()
+    ) {
+      fence();
+      return false;
+    }
+    const conversation = this.#conversationFromBinding(binding);
+    if (conversation === undefined) {
+      fence();
+      return false;
+    }
+    try {
+      await this.#conversation.verifyCurrent(conversation);
+      return true;
+    } catch (error) {
+      fence();
+      console.warn(JSON.stringify({
+        event: "mattermost_conversation_freshness_unverified",
+        message: error instanceof Error ? error.message : String(error),
+        run_id: binding.runId,
+      }));
+      return false;
+    }
+  }
+
+  #conversationFromBinding(
+    binding: MattermostRunBinding,
+  ): FrozenConversationContext | undefined {
+    if (
+      binding.conversationDigest === undefined ||
+      binding.conversationCutoff === undefined ||
+      binding.conversationPolicyVersion === undefined
+    ) return undefined;
+    return {
+      artifact: {
+        kind: "conversation/transcript+json",
+        uri: `cas://sha256/${binding.conversationDigest.slice("sha256:".length)}`,
+        digest: binding.conversationDigest as FrozenConversationContext["artifact"]["digest"],
+      },
+      agentId: binding.agentId,
+      provider: "mattermost",
+      channelId: binding.channelId,
+      threadId: binding.rootPostId,
+      triggerPostId: binding.sourcePostId,
+      actorUserId: binding.requesterUserId,
+      cutoff: binding.conversationCutoff,
+      policyVersion: binding.conversationPolicyVersion,
+    };
+  }
+
   async #startDirect(
     post: MattermostPost,
     repositoryAlias: string,
     instruction: string,
+    conversation?: FrozenConversationContext,
+    conversationIngress?: Extract<
+      MattermostConversationIngress,
+      { readonly action: "wake" }
+    >,
   ): Promise<void> {
     if (instruction.length > 16_000) {
       throw new Error("Instruction exceeds 16000 characters");
@@ -657,12 +1243,19 @@ export class MattermostAgentBot {
       titleForInstruction(instruction),
       instruction,
       "implementation",
+      conversation,
+      conversationIngress,
     );
   }
 
   async #startNaturalLanguage(
     post: MattermostPost,
     instruction: string,
+    conversation?: FrozenConversationContext,
+    conversationIngress?: Extract<
+      MattermostConversationIngress,
+      { readonly action: "wake" }
+    >,
   ): Promise<void> {
     const route = await this.#runRouter.route(instruction, this.#aliases);
     await this.#startFromPost(
@@ -671,6 +1264,8 @@ export class MattermostAgentBot {
       route.title,
       route.instruction,
       "agent_request",
+      conversation,
+      conversationIngress,
     );
   }
 
@@ -680,7 +1275,17 @@ export class MattermostAgentBot {
     title: string,
     instruction: string,
     mode: MattermostRunMode,
+    conversation?: FrozenConversationContext,
+    conversationIngress?: Extract<
+      MattermostConversationIngress,
+      { readonly action: "wake" }
+    >,
   ): Promise<void> {
+    if ((conversation === undefined) !== (conversationIngress === undefined)) {
+      throw new Error(
+        "Frozen Conversation Context and its exact durable offer must be bound together",
+      );
+    }
     const receipt = await this.#runs.start({
       postId: post.id,
       proposalId: `mm-${post.id}`,
@@ -688,14 +1293,26 @@ export class MattermostAgentBot {
       title,
       instruction,
       mode,
+      ...(conversation === undefined ? {} : { conversation }),
     });
     const binding = this.#bindReceipt(
       post,
       receipt,
       repositoryAlias,
       `mm-${post.id}`,
+      conversation,
+      conversationIngress,
     );
     if (TERMINAL_BINDING_STATES.has(binding.state)) {
+      if (conversation !== undefined) {
+        if (this.#conversation?.renewRetention === undefined) {
+          throw new Error("Conversation retention renewal is unavailable");
+        }
+        this.#conversation.renewRetention(conversation);
+        if (binding.state === "candidate_ready") {
+          await this.#verifyConversationOrFence(binding);
+        }
+      }
       this.#enqueueStatusUpdate(binding, receipt.status);
     }
     this.#reply(
@@ -706,6 +1323,8 @@ export class MattermostAgentBot {
         `使用 \`@${this.#config.username} status ${receipt.runId}\` 查询。`,
       ].join("\n"),
       "run",
+      undefined,
+      conversationIngress,
     );
   }
 
@@ -753,8 +1372,22 @@ export class MattermostAgentBot {
     receipt: StartMattermostRunReceipt,
     repositoryAlias: string,
     proposalId: string,
+    conversation?: FrozenConversationContext,
+    conversationIngress?: Extract<
+      MattermostConversationIngress,
+      { readonly action: "wake" }
+    >,
   ): MattermostRunBinding {
     const output = receipt.status.candidate ?? receipt.status.response;
+    const conversationConsumedThroughSequence =
+      conversationIngress?.commitThroughSequence ??
+      conversationIngress?.receipt.event.sequence;
+    if (
+      conversation !== undefined &&
+      conversationConsumedThroughSequence === undefined
+    ) {
+      throw new Error("Frozen Conversation Context is missing its durable offer");
+    }
     return this.#store.bindRun({
       runId: receipt.runId,
       idempotencyKey: `post:${post.id}`,
@@ -765,6 +1398,16 @@ export class MattermostAgentBot {
       repositoryAlias,
       proposalId,
       mode: receipt.status.mode,
+      ...(conversation === undefined
+        ? {}
+        : {
+            agentId: conversation.agentId,
+            conversationDigest: conversation.artifact.digest,
+            conversationCutoff: conversation.cutoff,
+            conversationPolicyVersion: conversation.policyVersion,
+            conversationConsumedThroughSequence:
+              conversationConsumedThroughSequence!,
+          }),
       state: phaseToBindingState(receipt.status.phase),
       ...(output === undefined
         ? {}
@@ -794,6 +1437,10 @@ export class MattermostAgentBot {
     message: string,
     kind: string,
     props?: Readonly<Record<string, unknown>>,
+    cursorIngress?: Extract<
+      MattermostConversationIngress,
+      { readonly action: "wake" }
+    >,
   ): void {
     this.#store.enqueueOutbox({
       idempotencyKey: `reply:${post.id}:${kind}`,
@@ -801,6 +1448,17 @@ export class MattermostAgentBot {
       rootPostId: rootPostId(post),
       message,
       ...(props === undefined ? {} : { props }),
+      ...(cursorIngress === undefined
+        ? {}
+        : {
+            cursorCommit: {
+              consumerId: cursorIngress.consumerId,
+              provider: cursorIngress.receipt.event.provider,
+              channelId: cursorIngress.post.channel_id,
+              sequence: cursorIngress.commitThroughSequence ??
+                cursorIngress.receipt.event.sequence,
+            },
+          }),
     });
   }
 

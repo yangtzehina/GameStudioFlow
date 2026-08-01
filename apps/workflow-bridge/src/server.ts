@@ -23,6 +23,8 @@ interface ReadinessResponse {
     readonly kandev?: "ok" | "error";
     readonly kandevAgentStatus?: string;
     readonly mattermost?: "ok" | "error";
+    readonly conversation?: "ok" | "error" | "disabled";
+    readonly summaryRuntime?: "disabled_pending_hard_read_only";
   }>;
 }
 
@@ -42,6 +44,8 @@ export interface WorkflowBridgeProbes {
     readonly agentStatus: string;
   }>;
   readonly mattermost?: () => Promise<boolean>;
+  readonly conversation?: () => boolean;
+  readonly summaryRuntime?: "disabled_pending_hard_read_only";
 }
 
 function writeJson(
@@ -126,6 +130,8 @@ async function route(
       kandev?: "ok" | "error";
       kandevAgentStatus?: string;
       mattermost?: "ok" | "error";
+      conversation?: "ok" | "error" | "disabled";
+      summaryRuntime?: "disabled_pending_hard_read_only";
     } = {
       configuration: "ok",
     };
@@ -156,6 +162,16 @@ async function route(
         checks.mattermost = "error";
         ready = false;
       }
+    }
+    if (probes.conversation !== undefined) {
+      const healthy = probes.conversation();
+      checks.conversation = healthy ? "ok" : "error";
+      ready &&= healthy;
+    } else {
+      checks.conversation = "disabled";
+    }
+    if (probes.summaryRuntime !== undefined) {
+      checks.summaryRuntime = probes.summaryRuntime;
     }
     writeJson(response, ready ? 200 : 503, {
       service: SERVICE_NAME,

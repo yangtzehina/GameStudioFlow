@@ -5,7 +5,7 @@
 | 状态 | 权威系统 | 其他系统中的形式 |
 |---|---|---|
 | 用户、团队、Topic、Thread | Mattermost | Bridge 保存外部 ID 映射 |
-| Mattermost inbox 幂等、Thread ↔ Run 绑定、回复 outbox、legacy Draft 决策 | Workflow Bridge SQLite | Mattermost 显示线程投影；旧 Draft 仅供已创建卡片兼容；Kernel 不把消息当流程真相 |
+| Mattermost 消息修订元数据、精确 durable wake offers、consumer cursor、Thread ↔ Run 绑定、回复 outbox、legacy Draft 决策 | Workflow Bridge SQLite | Run binding 的 conversation_consumed_through_sequence 表示已绑定/模型已消费 offer，不等于远端确认的 committed cursor；新 Run 行不保存触发 title/instruction，legacy 明文仅为历史兼容 |
 | Proposal、Context revision、digest | GameStudioFlow | Mattermost/Kandev metadata 投影 |
 | Run、execution projection、Evidence policy、Promotion decision | GameStudioFlow | Mattermost 状态卡片、Kandev metadata |
 | Agent profile、session、turn/message、executor、worktree | Kandev | Bridge 保存绑定、控制面摘要与观察；最终文本经 outbox 投影到 Mattermost |
@@ -107,13 +107,38 @@ worktree index 并拒绝 unmerged entries 后，Bridge 从 HEAD 重建 content i
 11. 启动监督器为启动时已绑定的非终态 execution 恢复订阅、轮询、候选收集与原
     绝对 deadline；它不能找回 pre-bind Task，也不会在运行中接管另一个 CLI
     后来创建的 Run。在线 handoff 需要尚未实现的持久 ownership lease。
-12. Mattermost Bot 只处理开头精确 mention；确定性命令保持不变，其他非空自由文本
-    经过 user/Channel allowlist 和仓库 alias 路由后直接冻结并启动受限的 Codex
-    Agent Turn。Bridge 不预判问答或编码，而是按权威 Session/turn/message 与 Git
-    状态分类：最终文本且 worktree 无修改时只写回复 outbox，不生成 Candidate；经
-    验证的非空 Diff 才进入 Candidate Gate。`post_id`、run binding 和 outbox 持久化；
-    消息编辑或删除不会改写已经冻结的 Context。旧 HMAC Draft 表和 action 端点只结算
-    行为变更前已经创建的卡片，默认入口不再写入新 Draft。
+12. Mattermost Conversation Control Plane 索引 allowlisted Channel 的消息修订元数据；
+    任意位置 mention 或 24 小时 Thread 租约内回复才会唤醒 Runtime。Wake 时以 Bot
+    身份回读正文并冻结 CAS Snapshot，PAT 不进入 Runtime。每个 wake 以精确事件序号
+    durable offer，终态后把连续有效 offers 按序合并成 Snapshot 的 mandatory
+    `requests`；provider cutoff 取覆盖全部 requests 的最大 `(create_at, post_id)`，Prompt
+    保持 offer 顺序。Run binding 先保存 `conversation_consumed_through_sequence`；Thread
+    drain 取同 Thread bindings 的最大值过滤已绑定/模型已消费 offers。只有接收回帖取得
+    Mattermost 远端 Post ID 后，Conversation committed cursor 才精确 commit-through 最后
+    一个 offer；二者不可混同。较新的失败消息不能吞掉更早的有效 wake。新消息、
+    `edit_at` 正文编辑、附件变化或 `delete_at` 删除会发布新的 desired Context，使旧
+    Candidate freshness 失效；reply-count bookkeeping 导致的 `update_at` 变化不会。
+    原 Run Context 始终不可变。Bridge 仍按权威 Session/turn/message 与 Git 状态区分
+    文本回答和代码 Candidate。旧 HMAC Draft 表和 action 端点只结算行为变更前已经
+    创建的卡片。
+13. Mattermost WebSocket 分开维护 received 和 durable-applied `seq`。接收缺口、应用
+    缺口、非法事件、解析/handler 失败或断线都会 sticky degrade；重连不能自行恢复
+    continuity，也不能靠 REST `since` 证明断线期间编辑/删除完整。
+14. 新 Channel-aware Run 在 Bridge SQLite 中只保存 Frozen Conversation 引用与
+    provenance，不保存触发 `title`/`instruction`；升级前 legacy Run 正文原样保留。
+    Kandev Task/Session 仍持有冻结 Prompt 副本，Agent response/outbox 也可能持久化，
+    因而 metadata-only 不等于端到端删除保证。编码 Snapshot 在 capture 时登记 90 天，
+    Run binding 进入终态时续期。新 `conversation/` namespace 对象按 7/90 天 class 精确
+    删除；旧 root fallback 只读兼容。没有 reference proof 时 GC 失败关闭，保留可能与
+    Candidate 共享的 root blob 与 live registry，不写删除 tombstone。失败按对象隔离并以
+    脱敏 `delete_failed` receipt/计数日志报告；同批其他 namespaced 过期对象继续删除和
+    tombstone。Workflow Bridge SQLite 权威保存 `deletion_failure_count`、
+    `last_deletion_attempt_at` 与 `next_deletion_attempt_at`；退避从 2 小时指数增长到 24 小时
+    上限。expired 列表在默认 100 条 `LIMIT` 之前排除 retry 未到期的隔离项，确保该状态跨
+    重启保留，且 legacy 歧义项不会持续占满批次或饿死后续正常对象。
+15. Summary descriptor/parser、cursor/分段原语与 next-run 计算已存在，但 Summary
+    WebSocket、真实 timer、Thread-close wake、发布链和模型调用均未接线；Runtime 保持
+    `disabled_pending_hard_read_only`。
 
 当前 seal 是受信控制面上的 receipt，不是 Kandev 的不可逆锁。Bridge 只发送
 一次 `session.stop`，并要求 `task.session.status` 的当前 liveness probe 返回

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
 import { ContextKernel } from "@gamestudioflow/context-kernel";
@@ -22,6 +23,7 @@ import {
   type StartMattermostRunInput,
 } from "../src/features/mattermost/run-service.ts";
 import type {
+  FrozenConversationContext,
   ManagedAgentRunBackendPort as MattermostRunRuntimePort,
 } from "../src/application/agent-runs/contracts.ts";
 import { SqliteMattermostRunStore } from "../src/features/mattermost/durable-run-store.ts";
@@ -135,6 +137,29 @@ function startInput(
   };
 }
 
+function frozenConversation(
+  label = "conversation-v1",
+  overrides: Partial<FrozenConversationContext> = {},
+): FrozenConversationContext {
+  const digest = sha256Digest(label);
+  return {
+    artifact: {
+      kind: "conversation/transcript+json",
+      uri: `cas://sha256/${digest.slice("sha256:".length)}`,
+      digest,
+    },
+    agentId: "coding",
+    provider: "mattermost",
+    channelId: "channel-1",
+    threadId: "thread-1",
+    triggerPostId: "mattermost-post-1",
+    actorUserId: "user-1",
+    cutoff: "cursor:100",
+    policyVersion: "conversation-policy-v1",
+    ...overrides,
+  };
+}
+
 function prepareManagedRun(): void {}
 
 test("starts immediately, resolves only allowlisted repositories, and replays a postId", async (t) => {
@@ -226,6 +251,250 @@ test("starts immediately, resolves only allowlisted repositories, and replays a 
   assert.ok(status.candidate?.resultDigest.startsWith("sha256:"));
   const candidate = await service.candidate(started.runId);
   assert.equal(candidate?.outputId, status.candidate?.outputId);
+});
+
+test("keeps a durable Run queued until runtime connectivity is ready", async (t) => {
+  const kernel = new ContextKernel();
+  t.after(() => kernel.close());
+  publishProposal(kernel, "PROP-MM-1");
+  const scheduler = new ManualScheduler();
+  const ready = deferred();
+  let launches = 0;
+  let readinessWaits = 0;
+  const service = new MattermostRunService(
+    kernel,
+    {
+      prepare: prepareManagedRun,
+      async launch(): Promise<void> {
+        launches += 1;
+      },
+      async waitForOutcome(run) {
+        return { kind: "candidate" as const, output: recordCandidate(kernel, run) };
+      },
+      async cancel(): Promise<void> {},
+      async verifyPromotionFreshness(): Promise<void> {},
+    },
+    { "game-client": { repositoryPath: "/trusted/game-client" } },
+    {
+      agent: { adapterId: "kandev", tool: "codex" },
+      availability: {
+        async waitUntilReady(): Promise<void> {
+          readinessWaits += 1;
+          await ready.promise;
+        },
+      },
+      schedule: scheduler.schedule,
+    },
+  );
+
+  const receipt = await service.start(startInput());
+  const background = scheduler.take()();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(readinessWaits, 1);
+  assert.equal(launches, 0);
+  assert.equal((await service.status(receipt.runId)).phase, "queued");
+
+  ready.resolve();
+  await background;
+  assert.equal(launches, 1);
+  assert.equal((await service.status(receipt.runId)).phase, "candidate_ready");
+});
+
+test("cancelling while disconnected aborts the queued wait without launch", async (t) => {
+  const kernel = new ContextKernel();
+  t.after(() => kernel.close());
+  publishProposal(kernel, "PROP-MM-1");
+  const scheduler = new ManualScheduler();
+  let launches = 0;
+  const service = new MattermostRunService(
+    kernel,
+    {
+      prepare: prepareManagedRun,
+      async launch(): Promise<void> {
+        launches += 1;
+      },
+      async waitForOutcome() {
+        throw new Error("cancelled queued Run must not wait for an outcome");
+      },
+      async cancel(): Promise<void> {},
+      async verifyPromotionFreshness(): Promise<void> {},
+    },
+    { "game-client": { repositoryPath: "/trusted/game-client" } },
+    {
+      agent: { adapterId: "kandev", tool: "codex" },
+      availability: {
+        waitUntilReady({ signal }): Promise<void> {
+          return new Promise((resolve, reject) => {
+            if (signal?.aborted === true) {
+              reject(new Error("readiness wait cancelled"));
+              return;
+            }
+            signal?.addEventListener(
+              "abort",
+              () => reject(new Error("readiness wait cancelled")),
+              { once: true },
+            );
+            void resolve;
+          });
+        },
+      },
+      schedule: scheduler.schedule,
+    },
+  );
+
+  const receipt = await service.start(startInput());
+  const background = scheduler.take()();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const cancelled = await service.cancel(receipt.runId);
+  await background;
+  assert.equal(cancelled.phase, "cancelled");
+  assert.equal(launches, 0);
+  assert.equal((await service.status(receipt.runId)).phase, "cancelled");
+});
+
+test("request digest binds the complete frozen conversation context", async (t) => {
+  const kernel = new ContextKernel();
+  t.after(() => kernel.close());
+  publishProposal(kernel, "PROP-MM-1");
+  const scheduler = new ManualScheduler();
+  const prepared: Array<{
+    readonly conversation?: FrozenConversationContext;
+    readonly supersede?: boolean;
+  }> = [];
+  const runtime: MattermostRunRuntimePort<RepositoryTarget> = {
+    prepare(input): void {
+      prepared.push({
+        ...(input.conversation === undefined
+          ? {}
+          : { conversation: input.conversation }),
+        ...(input.supersede === undefined
+          ? {}
+          : { supersede: input.supersede }),
+      });
+    },
+    async launch(): Promise<void> {},
+    async waitForOutcome(run) {
+      return { kind: "candidate", output: recordCandidate(kernel, run) };
+    },
+    async cancel(): Promise<void> {},
+    async verifyPromotionFreshness(): Promise<void> {},
+  };
+  const service = new MattermostRunService(
+    kernel,
+    runtime,
+    { "game-client": { repositoryPath: "/trusted/game-client" } },
+    {
+      agent: { adapterId: "kandev", tool: "codex" },
+      schedule: scheduler.schedule,
+    },
+  );
+  const conversation = frozenConversation();
+
+  const started = await service.start(startInput({ conversation }));
+  assert.deepEqual(started.status.conversation, {
+    digest: conversation.artifact.digest,
+    cutoff: conversation.cutoff,
+    policyVersion: conversation.policyVersion,
+  });
+  assert.deepEqual(prepared, [{ conversation }]);
+
+  const replay = await service.start(startInput({ conversation }));
+  assert.equal(replay.duplicate, true);
+  assert.equal(replay.runId, started.runId);
+  assert.equal(prepared.length, 1, "an exact replay must not prepare again");
+
+  const conflictingConversations = [
+    frozenConversation("conversation-v2"),
+    frozenConversation("conversation-v1", { agentId: "summary" }),
+    frozenConversation("conversation-v1", { channelId: "channel-2" }),
+    frozenConversation("conversation-v1", { threadId: "thread-2" }),
+    frozenConversation("conversation-v1", {
+      triggerPostId: "mattermost-post-2",
+    }),
+    frozenConversation("conversation-v1", { actorUserId: "user-2" }),
+    frozenConversation("conversation-v1", { cutoff: "cursor:101" }),
+    frozenConversation("conversation-v1", {
+      policyVersion: "conversation-policy-v2",
+    }),
+  ];
+  for (const conflictingConversation of conflictingConversations) {
+    await assert.rejects(
+      () => service.start(startInput({
+        conversation: conflictingConversation,
+      })),
+      MattermostPostConflictError,
+    );
+  }
+});
+
+test("supersedeConversation publishes a newer desired context without mutating the frozen Run", async (t) => {
+  const kernel = new ContextKernel();
+  t.after(() => kernel.close());
+  publishProposal(kernel, "PROP-MM-1");
+  const scheduler = new ManualScheduler();
+  const prepared: Array<{
+    readonly conversation?: FrozenConversationContext;
+    readonly supersede?: boolean;
+  }> = [];
+  const runtime: MattermostRunRuntimePort<RepositoryTarget> = {
+    prepare(input): void {
+      prepared.push({
+        ...(input.conversation === undefined
+          ? {}
+          : { conversation: input.conversation }),
+        ...(input.supersede === undefined
+          ? {}
+          : { supersede: input.supersede }),
+      });
+    },
+    async launch(): Promise<void> {},
+    async waitForOutcome(run) {
+      return { kind: "candidate", output: recordCandidate(kernel, run) };
+    },
+    async cancel(): Promise<void> {},
+    async verifyPromotionFreshness(): Promise<void> {},
+  };
+  const service = new MattermostRunService(
+    kernel,
+    runtime,
+    { "game-client": { repositoryPath: "/trusted/game-client" } },
+    {
+      agent: { adapterId: "kandev", tool: "codex" },
+      schedule: scheduler.schedule,
+    },
+  );
+  const original = frozenConversation();
+  const started = await service.start(startInput({ conversation: original }));
+
+  service.supersedeConversation(started.runId, original);
+  assert.equal(prepared.length, 1, "the same snapshot is not a new revision");
+
+  const desired = frozenConversation("conversation-v2", {
+    cutoff: "cursor:120",
+    triggerPostId: "mattermost-post-2",
+  });
+  service.supersedeConversation(started.runId, desired);
+
+  assert.deepEqual(prepared[1], {
+    conversation: desired,
+    supersede: true,
+  });
+  assert.deepEqual((await service.status(started.runId)).conversation, {
+    digest: original.artifact.digest,
+    cutoff: original.cutoff,
+    policyVersion: original.policyVersion,
+  });
+
+  service.supersedeConversationCutoff(started.runId, "cursor:130");
+  assert.deepEqual(prepared[2], {
+    conversation: { ...original, cutoff: "cursor:130" },
+    supersede: true,
+  });
+  assert.deepEqual((await service.status(started.runId)).conversation, {
+    digest: original.artifact.digest,
+    cutoff: original.cutoff,
+    policyVersion: original.policyVersion,
+  });
 });
 
 test("agent_request lets Codex return a terminal answer that cannot be approved or promoted", async (t) => {
@@ -568,6 +837,138 @@ test("recovers a durable queued run after restart without creating a second Kern
       assert.equal(
         (await recoveredService.start(startInput())).runId,
         started.runId,
+      );
+    } finally {
+      recoveredStore.close();
+      recoveredKernel.close();
+    }
+  } finally {
+    try {
+      firstStore.close();
+    } catch {
+      // Closed before simulating process restart.
+    }
+    try {
+      firstKernel.close();
+    } catch {
+      // Closed before simulating process restart.
+    }
+    rmSync(directory, { force: true, recursive: true });
+  }
+});
+
+test("conversation-trigger runs persist no request body and recover from metadata only", async () => {
+  const directory = mkdtempSync(path.join(tmpdir(), "gsf-mm-bodyless-recovery-"));
+  const filename = path.join(directory, "bridge.sqlite");
+  const canary = "BODYLESS_SQL_CANARY_4d09f7";
+  const conversation = frozenConversation(canary);
+  const firstKernel = new ContextKernel(filename);
+  const firstStore = new SqliteMattermostRunStore(filename);
+  const firstScheduler = new ManualScheduler();
+  let runId = "";
+  try {
+    publishProposal(firstKernel, "PROP-MM-1");
+    const firstService = new MattermostRunService(
+      firstKernel,
+      {
+        prepare: prepareManagedRun,
+        async launch(): Promise<void> {},
+        async waitForOutcome() {
+          throw new Error("first process never dispatched its queued task");
+        },
+        async cancel(): Promise<void> {},
+        async verifyPromotionFreshness(): Promise<void> {},
+      },
+      { "game-client": { repositoryPath: "/trusted/game-client" } },
+      {
+        agent: { adapterId: "kandev", tool: "codex" },
+        requireFrozenConversation: true,
+        schedule: firstScheduler.schedule,
+        store: firstStore,
+      },
+    );
+    const started = await firstService.start(startInput({
+      title: canary,
+      instruction: `Implement ${canary}`,
+      conversation,
+    }));
+    runId = started.runId;
+    assert.equal(firstScheduler.tasks.length, 1);
+    firstStore.close();
+    firstKernel.close();
+
+    const raw = new DatabaseSync(filename, { readOnly: true });
+    try {
+      const row = raw.prepare(`
+        SELECT title, instruction, request_source, conversation_json
+        FROM mattermost_service_runs WHERE run_id = ?
+      `).get(runId) as Record<string, unknown>;
+      assert.equal(row.title, null);
+      assert.equal(row.instruction, null);
+      assert.equal(row.request_source, "conversation_trigger_v1");
+      assert.doesNotMatch(String(row.conversation_json), new RegExp(canary));
+      const serialized = raw.prepare(`
+        SELECT group_concat(COALESCE(title, '') || COALESCE(instruction, ''), '') AS bodies
+        FROM mattermost_service_runs
+      `).get() as Record<string, unknown>;
+      assert.doesNotMatch(String(serialized.bodies), new RegExp(canary));
+    } finally {
+      raw.close();
+    }
+
+    const recoveredKernel = new ContextKernel(filename);
+    const recoveredStore = new SqliteMattermostRunStore(filename);
+    const recoveredScheduler = new ManualScheduler();
+    const launches: Array<{
+      readonly title: string;
+      readonly instruction: string;
+      readonly conversation?: FrozenConversationContext;
+    }> = [];
+    try {
+      const recoveredService = new MattermostRunService(
+        recoveredKernel,
+        {
+          prepare: prepareManagedRun,
+          async launch(input): Promise<void> {
+            launches.push({
+              title: input.title,
+              instruction: input.instruction,
+              ...(input.conversation === undefined
+                ? {}
+                : { conversation: input.conversation }),
+            });
+          },
+          async waitForOutcome(run) {
+            return {
+              kind: "candidate",
+              output: recordCandidate(
+                recoveredKernel,
+                run,
+                "bodyless recovered candidate",
+              ),
+            };
+          },
+          async cancel(): Promise<void> {},
+          async verifyPromotionFreshness(): Promise<void> {},
+        },
+        { "game-client": { repositoryPath: "/trusted/game-client" } },
+        {
+          agent: { adapterId: "kandev", tool: "codex" },
+          requireFrozenConversation: true,
+          schedule: recoveredScheduler.schedule,
+          store: recoveredStore,
+        },
+      );
+      assert.equal(recoveredScheduler.tasks.length, 1);
+      await recoveredScheduler.runNext();
+      assert.deepEqual(launches, [{
+        title: "Mattermost coding request",
+        instruction: "[resolved from frozen Mattermost conversation]",
+        conversation,
+      }]);
+      assert.equal(
+        (await recoveredService.status(runId)).phase,
+        "candidate_ready",
       );
     } finally {
       recoveredStore.close();
